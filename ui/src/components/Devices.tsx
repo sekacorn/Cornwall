@@ -3,7 +3,7 @@ import { api, errorText, type Device } from "../api";
 import { formatTime } from "../format";
 import { useSort } from "../hooks";
 
-type Col = "name" | "ip" | "mac" | "last_seen";
+type Col = "name" | "ip" | "mac" | "vendor" | "last_seen";
 
 /** Sorts IPv4 addresses by number, so .2 comes before .10. */
 function ipKey(ip: string): number {
@@ -17,7 +17,9 @@ const key = (d: Device, c: Col): string | number =>
       ? (d.custom_name ?? "").toLowerCase()
       : c === "mac"
         ? d.mac
-        : d.last_seen;
+        : c === "vendor"
+          ? (d.vendor ?? "").toLowerCase()
+          : d.last_seen;
 
 function NameCell({ device, onSaved }: { device: Device; onSaved: (d: Device) => void }) {
   const [editing, setEditing] = useState(false);
@@ -136,6 +138,7 @@ export function Devices() {
               {header("name", "Name")}
               {header("ip", "IP address")}
               {header("mac", "MAC address")}
+              {header("vendor", "Maker")}
               {header("last_seen", "Last seen")}
             </tr>
           </thead>
@@ -157,6 +160,9 @@ export function Devices() {
                       private address
                     </span>
                   )}
+                </td>
+                <td className="vendor" title={d.vendor ?? undefined}>
+                  {d.vendor ?? <span className="muted">—</span>}
                 </td>
                 <td>{formatTime(d.last_seen)}</td>
               </tr>

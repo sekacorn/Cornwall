@@ -69,12 +69,23 @@ export interface GeoIpStatus {
   error: string | null;
 }
 
+export interface VendorStatus {
+  loaded: boolean;
+  /** Prefixes from MA-L, MA-M and MA-S listings. */
+  large: number;
+  medium: number;
+  small: number;
+  error: string | null;
+}
+
 export interface Device {
   ip: string;
   mac: string;
   custom_name: string | null;
   is_new: boolean;
   randomized_mac: boolean;
+  /** Maker of the network adapter, from the IEEE listing the user chose. */
+  vendor: string | null;
   first_seen: number;
   last_seen: number;
 }
@@ -159,6 +170,9 @@ export const api = {
   geoipStatus: () => call<GeoIpStatus>("geoip_status"),
   chooseGeoip: () => call<GeoIpStatus | null>("choose_geoip"),
   removeGeoip: () => call<void>("remove_geoip"),
+  vendorStatus: () => call<VendorStatus>("vendor_status"),
+  chooseVendors: () => call<VendorStatus | null>("choose_vendors"),
+  removeVendors: () => call<void>("remove_vendors"),
   alertSettings: () => call<AlertSettings>("alert_settings"),
   setAlertSettings: (settings: AlertSettings) => call<void>("set_alert_settings", { settings }),
 };

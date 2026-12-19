@@ -1,5 +1,11 @@
 import { useEffect, useState } from "react";
-import { api, errorText, type AlertSettings, type GeoIpStatus } from "../api";
+import {
+  api,
+  errorText,
+  type AlertSettings,
+  type GeoIpStatus,
+  type VendorStatus,
+} from "../api";
 import { formatDate } from "../format";
 
 const OPTIONS: { key: keyof AlertSettings; label: string; help: string }[] = [
@@ -68,6 +74,8 @@ export function Settings() {
         </div>
       )}
       <NamesAndPlaces />
+
+      <DeviceMakers />
     </div>
   );
 }
@@ -159,6 +167,72 @@ function NamesAndPlaces() {
               </button>
               {geo?.loaded && (
                 <button disabled={busy} onClick={() => void run(() => api.removeGeoip())}>
+                  Remove
+                </button>
+              )}
+            </span>
+          </span>
+        </div>
+      </div>
+    </>
+  );
+}
+
+/** The IEEE MAC listing for the Maker column of the Devices tab. */
+function DeviceMakers() {
+  const [status, setStatus] = useState<VendorStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.vendorStatus().then(setStatus, (e) => setError(errorText(e)));
+  }, []);
+
+  const run = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+      setStatus(await api.vendorStatus());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const total = status ? status.large + status.medium + status.small : 0;
+
+  return (
+    <>
+      <h2>Device makers</h2>
+      {error && <p className="error">{error}</p>}
+      <div className="settings-list">
+        <div className="setting">
+          <span>
+            <strong>Show the maker of each device</strong>
+            <span className="muted">
+              The first part of a MAC address tells who made the network adapter. Cornwall does
+              not download this list. Download oui.csv from the IEEE Registration Authority
+              (standards.ieee.org, Public Listing). You can also add mam.csv and oui36.csv for
+              smaller makers. Cornwall keeps only the prefixes and names in its data folder.
+            </span>
+            {status?.loaded ? (
+              <span>
+                In use: {total.toLocaleString()} prefixes
+                {status.medium + status.small > 0 &&
+                  ` (${status.large.toLocaleString()} large, ${status.medium.toLocaleString()} medium, ${status.small.toLocaleString()} small blocks)`}
+              </span>
+            ) : (
+              <span className="muted">No list.</span>
+            )}
+            {status?.error && <span className="error">{status.error}</span>}
+            <span className="settings-actions">
+              <button disabled={busy} onClick={() => void run(() => api.chooseVendors())}>
+                {busy ? "Working…" : status?.loaded ? "Add or update files…" : "Choose files…"}
+              </button>
+              {status?.loaded && (
+                <button disabled={busy} onClick={() => void run(() => api.removeVendors())}>
                   Remove
                 </button>
               )}

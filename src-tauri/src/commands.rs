@@ -12,6 +12,7 @@ use cornwall_core::model::{
     AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, LimitList, Snapshot,
     SpeedLimit, UsageBucket,
 };
+use cornwall_core::vendors::VendorStatus;
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -171,6 +172,47 @@ pub async fn choose_geoip(
     })
     .await
     .map_err(|e| format!("Cornwall stopped a background task: {e}"))?
+}
+
+#[tauri::command]
+pub fn vendor_status(state: State<'_, AppState>) -> Result<VendorStatus, String> {
+    Ok(state.engine()?.vendor_status())
+}
+
+/// Shows a file dialog for IEEE listing files and adds them to the vendor
+/// list. `Ok(None)` if the user closed the dialog without a file.
+#[tauri::command]
+pub async fn choose_vendors(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<VendorStatus>, String> {
+    let engine = state.engine()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Choose IEEE MAC address listings (oui.csv, mam.csv, oui36.csv)")
+            .add_filter("IEEE listing", &["csv", "txt"])
+            .blocking_pick_files();
+        let Some(files) = picked else {
+            return Ok(None);
+        };
+        let paths = files
+            .into_iter()
+            .map(|f| {
+                f.into_path()
+                    .map_err(|e| format!("Cornwall could not use the chosen file: {e}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        engine.import_vendors(&paths).map(Some)
+    })
+    .await
+    .map_err(|e| format!("Cornwall stopped a background task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn remove_vendors(state: State<'_, AppState>) -> Result<(), String> {
+    blocking(state, |e| e.remove_vendors()).await
 }
 
 #[tauri::command]

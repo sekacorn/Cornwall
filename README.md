@@ -36,6 +36,7 @@ If you turn on host names in Settings, Cornwall also sends remote addresses to y
 | Data plan and data cap warning | Yes | Yes |
 | Alerts (new device, new app, data plan) | Yes | Yes |
 | Host names and places of connections (optional) | Yes | Yes |
+| Maker of each LAN device (optional) | Yes | Yes |
 | Block an app | Yes, as administrator | No |
 | Upload speed limit per app | Yes, as administrator | No |
 | Download speed limit per app | No | No |
@@ -142,6 +143,7 @@ It keeps its data next to itself, the same as on Windows.
 - **Devices**: click **Quick scan** to list the devices that your computer knows.
   Click **Deep scan** to also contact each address on your home network.
   Click a name to rename a device.
+  The **Maker** column shows who made the network adapter, if you add the IEEE list (see [Device makers](#device-makers)).
   Scan only networks that you own or that you have permission to scan.
 - **Data Plan**: enter your data cap in GB, the day when your cycle starts and the warning level.
   The bar becomes amber at the warning level and red at 100 %.
@@ -186,6 +188,27 @@ Cornwall does not look up addresses on your local network.
   To stop showing places, click **Remove**.
   If you use a DB-IP file, Settings shows the credit that its license requires.
   Download a new file every month, because addresses move between networks.
+
+### Device makers
+
+The Devices tab can show the maker of each device, for example "Apple, Inc.".
+The first part of a MAC address tells who made the network adapter.
+The IEEE Registration Authority publishes the list of these prefixes.
+Cornwall does not include this list and does not download it.
+
+1. In a web browser, open the IEEE Registration Authority site (standards.ieee.org).
+2. Go to the **Public Listing** page.
+3. Download `oui.csv` (MA-L). This file has most makers.
+4. Optional: download `mam.csv` (MA-M) and `oui36.csv` (MA-S). These files have smaller makers.
+5. In Cornwall, open **Settings**.
+6. Under **Device makers**, click **Choose files…** and select the files. You can select more than one file.
+
+Cornwall keeps only the prefixes and the names, in the file `vendors.tsv` in its data folder.
+You can then delete the downloaded files.
+To add a newer list, click **Add or update files…**. New entries replace old entries.
+To stop showing makers, click **Remove**.
+
+A device with a private (random) MAC address has no maker, because the device made up the address.
 
 ### Alerts
 

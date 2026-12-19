@@ -125,6 +125,10 @@ pub struct Device {
     pub is_new: bool,
     /// The MAC is locally administered (phone "private address" feature).
     pub randomized_mac: bool,
+    /// The maker of the network adapter, from the IEEE listing the user
+    /// chose. `None` without a listing, or for a random MAC.
+    #[serde(default)]
+    pub vendor: Option<String>,
     pub first_seen: i64,
     pub last_seen: i64,
 }

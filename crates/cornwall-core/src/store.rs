@@ -403,6 +403,7 @@ impl Store {
                 ip: r.get(1)?,
                 custom_name: r.get(2)?,
                 is_new: false,
+                vendor: None,
                 first_seen: r.get(3)?,
                 last_seen: r.get(4)?,
             })

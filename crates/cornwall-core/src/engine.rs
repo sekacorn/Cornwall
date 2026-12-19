@@ -35,6 +35,7 @@ use crate::model::{
     LimitList, RatePoint, Snapshot, SpeedLimit, UsageBucket,
 };
 use crate::store::{minute_start, Store};
+use crate::vendors::{VendorStatus, VendorTable};
 
 /// Name of the SQLite file inside the data folder.
 pub const DB_FILE: &str = "cornwall.db";
@@ -54,6 +55,8 @@ const DEVICE_CHECK_EVERY_TICKS: u64 = 5 * 60;
 const LEARN_APPS_SECS: i64 = 10 * 60;
 /// The GeoIP file in the data folder.
 const GEOIP_FILE: &str = "geoip.mmdb";
+/// The MAC vendor list in the data folder (prefix and name only).
+const VENDORS_FILE: &str = "vendors.tsv";
 /// Threads for reverse DNS. A lookup can wait seconds for the DNS server.
 const RESOLVERS: usize = 4;
 /// Longest history query, in hours (the retention time).
@@ -532,6 +535,9 @@ struct Shared {
     geoip: RwLock<Option<GeoDb>>,
     /// Why the GeoIP file in the data folder could not be read.
     geoip_error: RwLock<Option<String>>,
+    vendors: RwLock<VendorTable>,
+    /// Why the vendor list in the data folder could not be read.
+    vendors_error: RwLock<Option<String>>,
     /// Set at shutdown. The resolver threads end when they see it.
     stopping: AtomicBool,
 }
@@ -575,6 +581,19 @@ fn load_geoip(data_dir: &Path) -> (Option<GeoDb>, Option<String>) {
     match GeoDb::open(&path) {
         Ok(db) => (Some(db), None),
         Err(e) => (None, Some(e)),
+    }
+}
+
+/// Reads the vendor list in the data folder, if there is one.
+fn load_vendors(data_dir: &Path) -> (VendorTable, Option<String>) {
+    let path = data_dir.join(VENDORS_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => (VendorTable::from_tsv(&text), None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (VendorTable::default(), None),
+        Err(e) => (
+            VendorTable::default(),
+            Some(format!("Cornwall could not read {}: {e}", path.display())),
+        ),
     }
 }
 
@@ -653,6 +672,7 @@ impl Engine {
         let alert_settings = store.alert_settings().unwrap_or_default();
         let lookup_settings = store.lookup_settings().unwrap_or_default();
         let (geoip, geoip_error) = load_geoip(data_dir);
+        let (vendors, vendors_error) = load_vendors(data_dir);
         let shared = Arc::new(Shared {
             data_dir: data_dir.to_path_buf(),
             store: Mutex::new(store),
@@ -677,6 +697,8 @@ impl Engine {
             names: Mutex::new(NameCache::new()),
             geoip: RwLock::new(geoip),
             geoip_error: RwLock::new(geoip_error),
+            vendors: RwLock::new(vendors),
+            vendors_error: RwLock::new(vendors_error),
             stopping: AtomicBool::new(false),
         });
         reapply_limits(&shared);
@@ -932,7 +954,63 @@ impl Engine {
         // The slow part runs without the store lock, so the sampler does
         // not wait for it.
         let entries = crate::devices::discover(deep)?;
-        crate::devices::record(&lock(&self.shared.store), &entries, unix_now())
+        let mut devices = crate::devices::record(&lock(&self.shared.store), &entries, unix_now())?;
+        self.add_vendors(&mut devices);
+        Ok(devices)
+    }
+
+    /// Adds the maker of each device from the vendor list, if there is one.
+    fn add_vendors(&self, devices: &mut [Device]) {
+        let vendors = read(&self.shared.vendors);
+        for d in devices.iter_mut() {
+            d.vendor = vendors.vendor(&d.mac).map(str::to_string);
+        }
+    }
+
+    pub fn vendor_status(&self) -> VendorStatus {
+        VendorStatus {
+            error: read(&self.shared.vendors_error).clone(),
+            ..read(&self.shared.vendors).status()
+        }
+    }
+
+    /// Reads the IEEE listing files at `paths` and adds their entries to
+    /// the vendor list. A file that fails stops the import, and the old
+    /// list stays. The list is saved in the data folder, so the original
+    /// files are not needed later.
+    pub fn import_vendors(&self, paths: &[PathBuf]) -> Result<VendorStatus, String> {
+        let mut added = VendorTable::default();
+        for p in paths {
+            added.merge(crate::vendors::read_listing(p)?);
+        }
+        let mut table = read(&self.shared.vendors).clone();
+        table.merge(added);
+        let dest = self.shared.data_dir.join(VENDORS_FILE);
+        let tmp = self.shared.data_dir.join(format!("{VENDORS_FILE}.tmp"));
+        let saved = std::fs::write(&tmp, table.to_tsv()).and_then(|_| std::fs::rename(&tmp, &dest));
+        if let Err(e) = saved {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "Cornwall could not save the vendor list in {}: {e}",
+                self.shared.data_dir.display()
+            ));
+        }
+        let status = table.status();
+        *write(&self.shared.vendors) = table;
+        *write(&self.shared.vendors_error) = None;
+        Ok(status)
+    }
+
+    /// Stops showing vendors and deletes the list in the data folder.
+    pub fn remove_vendors(&self) -> Result<(), String> {
+        *write(&self.shared.vendors) = VendorTable::default();
+        *write(&self.shared.vendors_error) = None;
+        let path = self.shared.data_dir.join(VENDORS_FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Cornwall could not delete {}: {e}", path.display())),
+        }
     }
 
     /// Sets the custom name of a device. An empty name removes it.
@@ -950,7 +1028,7 @@ impl Engine {
         let all = lock(&self.shared.store)
             .devices()
             .map_err(|e| e.to_string())?;
-        Ok(match lan {
+        let mut list: Vec<Device> = match lan {
             Some(net) => all
                 .into_iter()
                 .filter(|d| {
@@ -959,7 +1037,9 @@ impl Engine {
                 })
                 .collect(),
             None => all,
-        })
+        };
+        self.add_vendors(&mut list);
+        Ok(list)
     }
 
     // ---- Alerts ----
@@ -1439,11 +1519,13 @@ impl Sampler {
         if learning {
             return;
         }
+        let vendors = read(&self.shared.vendors);
         let mut alerter = lock(&self.shared.alerter);
         for d in devices.into_iter().filter(|d| d.is_new) {
-            let label = match &d.custom_name {
-                Some(n) => format!("{n} ({})", d.ip),
-                None => format!("{} ({})", d.ip, d.mac),
+            let label = match (&d.custom_name, vendors.vendor(&d.mac)) {
+                (Some(n), _) => format!("{n} ({})", d.ip),
+                (None, Some(v)) => format!("{} ({v})", d.ip),
+                (None, None) => format!("{} ({})", d.ip, d.mac),
             };
             alerter.new_device(label);
         }

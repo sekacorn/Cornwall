@@ -15,3 +15,4 @@ mod oscmd;
 pub mod parsers;
 pub mod shaping;
 pub mod store;
+pub mod vendors;
