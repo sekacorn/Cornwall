@@ -67,6 +67,9 @@ impl Capabilities {
 /// Everything the dashboard needs in one poll.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Sampler tick number. It grows by one per tick, so a poller can skip
+    /// a snapshot it has already shown.
+    pub seq: u64,
     pub ts: i64,
     /// Total download rate of all interfaces (loopback excluded).
     pub rx_bps: u64,
@@ -76,6 +79,9 @@ pub struct Snapshot {
     /// Up to the last 300 seconds, oldest first.
     pub history: Vec<RatePoint>,
     pub capabilities: Capabilities,
+    /// Set while Cornwall cannot write its history (for example, the disk
+    /// is full). Live speeds still work. Plain language, for the UI.
+    pub store_error: Option<String>,
 }
 
 /// One open socket.

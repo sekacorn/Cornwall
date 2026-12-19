@@ -323,6 +323,12 @@ impl Store {
             == 1)
     }
 
+    /// Runs raw SQL. Tests use it to make writes fail on purpose.
+    #[cfg(test)]
+    pub(crate) fn exec_for_test(&self, sql: &str) {
+        self.conn.execute_batch(sql).unwrap();
+    }
+
     /// All blocks, oldest first.
     pub fn blocks(&self) -> Result<Vec<BlockRule>> {
         let mut stmt = self

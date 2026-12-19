@@ -14,6 +14,10 @@ use ferrisetw::provider::Provider;
 use ferrisetw::schema_locator::SchemaLocator;
 use ferrisetw::trace::{stop_trace_by_name, UserTrace};
 use ferrisetw::EventRecord;
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, HANDLE,
+};
+use windows_sys::Win32::System::Threading::CreateMutexW;
 
 use super::{Counters, NullSource, TrafficSource};
 use crate::model::Capabilities;
@@ -35,6 +39,10 @@ const NOTE_ETW_NEEDS_ADMIN: &str = "Traffic per app is off, because Cornwall is 
      group) read network events. Total speeds still work. Restart Cornwall as administrator to \
      see traffic per app.";
 
+const NOTE_OTHER_INSTANCE: &str = "Traffic per app is off, because another copy of Cornwall \
+     is already running and reading network events. Close the other copy, then restart this \
+     one. Total speeds still work.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
     Send,
@@ -49,6 +57,16 @@ fn direction(event_id: u16) -> Option<Direction> {
     } else {
         None
     }
+}
+
+/// 100 ns intervals from 1601-01-01 (FILETIME epoch) to 1970-01-01.
+const FILETIME_UNIX_OFFSET: i64 = 116_444_736_000_000_000;
+
+/// Converts an ETW event time to Unix milliseconds. The session does not
+/// use PROCESS_TRACE_MODE_RAW_TIMESTAMP, so the event time is system time
+/// as a FILETIME (100 ns units since 1601).
+fn filetime_to_unix_ms(filetime: i64) -> i64 {
+    (filetime - FILETIME_UNIX_OFFSET).div_euclid(10_000)
 }
 
 fn on_event(counters: &Counters, rec: &EventRecord, loc: &SchemaLocator) {
@@ -67,20 +85,85 @@ fn on_event(counters: &Counters, rec: &EventRecord, loc: &SchemaLocator) {
     ) else {
         return;
     };
+    // Record the bytes at the time the event happened, not when ETW
+    // delivered it (see `Counters::add_at`).
+    let at = filetime_to_unix_ms(rec.raw_timestamp());
     match dir {
-        Direction::Send => counters.add(pid, 0, u64::from(size)),
-        Direction::Recv => counters.add(pid, u64::from(size), 0),
+        Direction::Send => counters.add_at(pid, 0, u64::from(size), at),
+        Direction::Recv => counters.add_at(pid, u64::from(size), 0, at),
     }
+}
+
+/// Machine-wide name that marks "a Cornwall process owns the ETW session".
+const INSTANCE_MUTEX: &str = "Global\\Cornwall-KernelNetwork";
+
+/// A named mutex handle, held while this process owns the ETW session.
+/// The OS closes it when the process ends, also after a crash.
+struct InstanceGuard(usize);
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateMutexW and is closed only here.
+        unsafe { CloseHandle(self.0 as HANDLE) };
+    }
+}
+
+enum Claim {
+    /// This process is the only owner.
+    Owned(InstanceGuard),
+    /// Another Cornwall process owns the session.
+    TakenByOther,
+    /// The mutex could not be made; go on as if there were no guard.
+    Unknown,
+}
+
+/// `elevated`: an administrator may create `Global\` objects, so for one an
+/// "access denied" means that another user's Cornwall made the mutex. A
+/// standard user gets "access denied" for the `Global\` name itself.
+fn claim_session(mutex_name: &str, elevated: bool) -> Claim {
+    let name: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the
+    // call; null security attributes are allowed.
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+    // SAFETY: no preconditions; read right after the call it describes.
+    let err = unsafe { GetLastError() };
+    if handle.is_null() {
+        return if elevated && err == ERROR_ACCESS_DENIED {
+            Claim::TakenByOther
+        } else {
+            Claim::Unknown
+        };
+    }
+    let guard = InstanceGuard(handle as usize);
+    if err == ERROR_ALREADY_EXISTS {
+        return Claim::TakenByOther;
+    }
+    Claim::Owned(guard)
+}
+
+#[derive(Debug)]
+enum StartError {
+    OtherInstance,
+    Failed(String),
 }
 
 /// Owns the thread that owns the `UserTrace`.
 struct EtwSession {
     stop_tx: Option<mpsc::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    // Dropped after `Drop::drop` has stopped the trace.
+    _guard: Option<InstanceGuard>,
 }
 
 impl EtwSession {
-    fn start(counters: Arc<Counters>) -> Result<Self, String> {
+    fn start(counters: Arc<Counters>, elevated: bool) -> Result<Self, StartError> {
+        // Stopping the session by name below would end the session of a
+        // Cornwall that is already running, so claim it first.
+        let guard = match claim_session(INSTANCE_MUTEX, elevated) {
+            Claim::Owned(g) => Some(g),
+            Claim::TakenByOther => return Err(StartError::OtherInstance),
+            Claim::Unknown => None,
+        };
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
 
@@ -113,17 +196,20 @@ impl EtwSession {
                 let _ = stop_rx.recv();
                 let _ = trace.stop();
             })
-            .map_err(|e| format!("could not start a thread: {e}"))?;
+            .map_err(|e| StartError::Failed(format!("could not start a thread: {e}")))?;
 
         let session = Self {
             stop_tx: Some(stop_tx),
             thread: Some(thread),
+            _guard: guard,
         };
         match ready_rx.recv_timeout(START_TIMEOUT) {
             Ok(Ok(())) => Ok(session),
-            Ok(Err(e)) => Err(e),
+            Ok(Err(e)) => Err(StartError::Failed(e)),
             // Dropping `session` here stops the thread if it starts late.
-            Err(_) => Err("the session did not start within 10 seconds".into()),
+            Err(_) => Err(StartError::Failed(
+                "the session did not start within 10 seconds".into(),
+            )),
         }
     }
 }
@@ -164,12 +250,14 @@ pub fn start() -> Box<dyn TrafficSource> {
     };
 
     let counters = Counters::new();
-    let result = EtwSession::start(Arc::clone(&counters));
+    counters.mark_timed();
+    let result = EtwSession::start(Arc::clone(&counters), elevated);
 
     match &result {
         Ok(_) => caps.per_app_traffic = true,
+        Err(StartError::OtherInstance) => caps.notes.push(NOTE_OTHER_INSTANCE.into()),
         Err(_) if !elevated => caps.notes.push(NOTE_ETW_NEEDS_ADMIN.into()),
-        Err(e) => caps.notes.push(format!(
+        Err(StartError::Failed(e)) => caps.notes.push(format!(
             "Traffic per app is off, because Windows could not start the network event \
              session ({e}). Total speeds still work."
         )),
@@ -204,6 +292,38 @@ mod tests {
         for id in [0, 12, 13, 15, 16, 18, 28] {
             assert_eq!(direction(id), None, "id {id}");
         }
+    }
+
+    #[test]
+    fn filetime_converts_to_unix_ms() {
+        assert_eq!(filetime_to_unix_ms(FILETIME_UNIX_OFFSET), 0);
+        // 2026-12-19 00:00:00.123 UTC.
+        let unix_ms = 1_766_102_400_123_i64;
+        assert_eq!(
+            filetime_to_unix_ms(FILETIME_UNIX_OFFSET + unix_ms * 10_000 + 9_999),
+            unix_ms
+        );
+        // The real clock: an event "now" converts to about now.
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let ft = FILETIME_UNIX_OFFSET + now_ms * 10_000;
+        assert_eq!(filetime_to_unix_ms(ft), now_ms);
+    }
+
+    #[test]
+    fn second_claim_sees_the_first_owner_until_it_is_released() {
+        // A session-local name: tests need no admin rights.
+        let name = format!("Local\\Cornwall-test-{}", std::process::id());
+        let first = claim_session(&name, false);
+        assert!(matches!(first, Claim::Owned(_)));
+        assert!(matches!(claim_session(&name, false), Claim::TakenByOther));
+        drop(first);
+        assert!(matches!(claim_session(&name, false), Claim::Owned(_)));
     }
 
     #[test]

@@ -5,7 +5,7 @@
 //! [`delta`]. This module contains no OS calls itself: it only picks the
 //! backend with `cfg`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::model::Capabilities;
@@ -22,22 +22,44 @@ pub struct PidBytes {
     pub tx: u64,
 }
 
+/// Width of one time slot for timed increments, in milliseconds. 1 ms keeps
+/// a burst from spilling into the next interval: at 15 Mbit/s, even 10 ms
+/// is about 19 KB.
+const SLOT_MS: i64 = 1;
+
 #[derive(Debug, Default)]
 struct Inner {
     bytes: HashMap<u32, PidBytes>,
     names: HashMap<u32, String>,
     absolute: bool,
+    timed: bool,
+    /// Timed increments that are not in `bytes` yet: slot -> PID -> bytes.
+    /// A slot is `unix_ms / SLOT_MS`.
+    slots: BTreeMap<i64, HashMap<u32, PidBytes>>,
+}
+
+fn add_to(map: &mut HashMap<u32, PidBytes>, pid: u32, rx: u64, tx: u64) {
+    let e = map.entry(pid).or_default();
+    e.rx = e.rx.saturating_add(rx);
+    e.tx = e.tx.saturating_add(tx);
 }
 
 /// Shared table: PID -> cumulative rx/tx, PID -> name, and the mode.
 ///
 /// Two modes:
-/// - Increment mode (ETW): the backend calls [`Counters::add`] per event.
-///   The table starts at zero, so the first reading of a new PID is real
-///   traffic.
+/// - Increment mode (ETW): the backend calls [`Counters::add`] or
+///   [`Counters::add_at`] per event. The table starts at zero, so the first
+///   reading of a new PID is real traffic.
 /// - Absolute mode (nettop): the backend calls [`Counters::set`] with
 ///   totals that include traffic from before Cornwall started. The first
 ///   reading of a new PID must not count as traffic.
+///
+/// Timed increments: ETW hands events over late, by a delay that depends
+/// on the traffic (a buffer is delivered when it is full, or after about one
+/// second). So the backend records each event at the time it happened, with
+/// [`Counters::add_at`], and the engine reads "everything up to time T"
+/// with [`Counters::bytes_until`]. The result does not depend on when the
+/// events arrived.
 #[derive(Debug, Default)]
 pub struct Counters {
     inner: Mutex<Inner>,
@@ -63,12 +85,43 @@ impl Counters {
         self.lock().absolute
     }
 
-    /// Increment mode: adds bytes to a PID.
+    /// Marks the table as timed: the backend uses [`Counters::add_at`].
+    pub fn mark_timed(&self) {
+        self.lock().timed = true;
+    }
+
+    pub fn is_timed(&self) -> bool {
+        self.lock().timed
+    }
+
+    /// Increment mode: adds bytes to a PID now.
     pub fn add(&self, pid: u32, rx: u64, tx: u64) {
+        add_to(&mut self.lock().bytes, pid, rx, tx);
+    }
+
+    /// Increment mode: adds bytes that moved at `unix_ms` (Unix time in
+    /// milliseconds). They become visible in [`Counters::bytes_until`] once
+    /// the cut time is past their time slot.
+    pub fn add_at(&self, pid: u32, rx: u64, tx: u64, unix_ms: i64) {
+        let slot = unix_ms.div_euclid(SLOT_MS);
         let mut g = self.lock();
-        let e = g.bytes.entry(pid).or_default();
-        e.rx = e.rx.saturating_add(rx);
-        e.tx = e.tx.saturating_add(tx);
+        add_to(g.slots.entry(slot).or_default(), pid, rx, tx);
+    }
+
+    /// Moves every timed increment from before `cut_ms` into the totals,
+    /// then returns a copy of the totals. Increments that arrive after their
+    /// time was already cut are added at the next call, so nothing is lost.
+    pub fn bytes_until(&self, cut_ms: i64) -> HashMap<u32, PidBytes> {
+        let mut g = self.lock();
+        let Inner { bytes, slots, .. } = &mut *g;
+        // Slots whose whole time range is before the cut.
+        let keep = slots.split_off(&cut_ms.div_euclid(SLOT_MS));
+        for (_, per_pid) in std::mem::replace(slots, keep) {
+            for (pid, b) in per_pid {
+                add_to(bytes, pid, b.rx, b.tx);
+            }
+        }
+        bytes.clone()
     }
 
     /// Absolute mode: replaces the totals of a PID and records its name.
@@ -97,6 +150,8 @@ impl Counters {
         g.bytes.retain(|pid, _| keep(*pid));
         let Inner { bytes, names, .. } = &mut *g;
         names.retain(|pid, _| bytes.contains_key(pid));
+        // Timed slots are left alone: they can hold new PIDs, and they move
+        // into `bytes` within about a second anyway.
     }
 }
 
@@ -231,6 +286,88 @@ mod tests {
         assert_eq!(c.bytes()[&88], b(1500, 20));
         assert_eq!(c.name(88).as_deref(), Some("com.apple.WebKit.Networking"));
         assert_eq!(c.name(89), None);
+    }
+
+    #[test]
+    fn bytes_until_shows_only_slots_before_the_cut() {
+        let c = Counters::new();
+        c.mark_timed();
+        assert!(c.is_timed());
+        c.add_at(1, 100, 0, 10_050);
+        c.add_at(1, 7, 0, 10_999);
+        c.add_at(1, 50, 0, 11_000);
+        assert!(c.bytes_until(10_000).is_empty());
+        // An event at time t counts once the cut is after t (1 ms slots).
+        assert!(c.bytes_until(10_050).is_empty());
+        assert_eq!(c.bytes_until(10_051)[&1], b(100, 0));
+        // Events 1 ms apart fall on the right sides of a cut at 11.000 s.
+        assert_eq!(c.bytes_until(11_000)[&1], b(107, 0));
+        assert_eq!(c.bytes_until(11_001)[&1], b(157, 0));
+    }
+
+    #[test]
+    fn late_event_is_counted_at_the_next_cut_not_lost() {
+        let c = Counters::new();
+        c.add_at(3, 10, 0, 1_000);
+        assert_eq!(c.bytes_until(2_000)[&3], b(10, 0));
+        // Arrives after its time was cut: counted at the next read.
+        c.add_at(3, 5, 0, 1_500);
+        assert_eq!(c.bytes_until(3_000)[&3], b(15, 0));
+    }
+
+    #[test]
+    fn delivery_delay_does_not_change_interval_sums() {
+        // The same traffic, as (pid, rx, event time in ms): one second of
+        // light traffic and one second of a heavy burst.
+        let events = [
+            (1, 500, 1_200),
+            (1, 300, 1_700),
+            (2, 9_000, 2_100),
+            (2, 9_000, 2_400),
+            (2, 9_000, 2_900),
+        ];
+        // Ticks at 1.0 s, 2.0 s, 3.0 s, 4.0 s. Each tick reads up to the
+        // previous tick, like the engine does.
+        let ticks = [1_000, 2_000, 3_000, 4_000];
+
+        // Run once with every event delivered at once (heavy traffic, full
+        // buffers), and once with every event delivered 0.9 s late (light
+        // traffic, flush timer).
+        let run = |delay_ms: i64| -> Vec<u64> {
+            let c = Counters::new();
+            c.mark_timed();
+            let mut prev = 0u64;
+            let mut out = Vec::new();
+            for w in ticks.windows(2) {
+                let (cut, now) = (w[0], w[1]);
+                for &(pid, rx, at) in &events {
+                    if at + delay_ms <= now && at + delay_ms > now - 1_000 {
+                        c.add_at(pid, rx, 0, at);
+                    }
+                }
+                let total: u64 = c.bytes_until(cut).values().map(|v| v.rx).sum();
+                out.push(total - prev);
+                prev = total;
+            }
+            out
+        };
+        let fast = run(0);
+        let late = run(900);
+        assert_eq!(
+            fast, late,
+            "the delivery delay must not move bytes between ticks"
+        );
+        // Tick at 2 s shows 0..1 s (nothing), at 3 s shows 1..2 s (light
+        // second), at 4 s shows 2..3 s (the burst).
+        assert_eq!(fast, vec![0, 800, 27_000]);
+    }
+
+    #[test]
+    fn bytes_until_without_timed_data_equals_bytes() {
+        let c = Counters::new();
+        c.add(4, 1, 2);
+        assert_eq!(c.bytes_until(0), c.bytes());
+        assert!(!c.is_timed());
     }
 
     #[test]
