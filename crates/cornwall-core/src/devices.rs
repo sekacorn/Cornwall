@@ -60,12 +60,13 @@ pub fn local_ipv4() -> Result<Ipv4Addr, String> {
     }
 }
 
-/// One network adapter, as [`pick_lan_ipv4`] needs it.
+/// One network adapter, as [`pick_lan`] needs it.
 pub struct Adapter {
     pub name: String,
     /// The adapter has no MAC address (a VPN tunnel).
     pub mac_is_zero: bool,
-    pub ipv4: Vec<Ipv4Addr>,
+    /// IPv4 addresses with their prefix length (24 for 255.255.255.0).
+    pub ipv4: Vec<(Ipv4Addr, u8)>,
 }
 
 /// Chooses the address whose /24 a deep scan sweeps. This is the address
@@ -73,19 +74,23 @@ pub struct Adapter {
 /// virtual adapter carries the default route, a sweep of its /24 would go
 /// into the VPN's network, so the private address of a real adapter is
 /// used instead.
-pub fn pick_lan_ipv4(route: Ipv4Addr, adapters: &[Adapter]) -> Result<Ipv4Addr, String> {
+/// Returns the address and its prefix length.
+pub fn pick_lan(route: Ipv4Addr, adapters: &[Adapter]) -> Result<(Ipv4Addr, u8), String> {
     let is_real = |a: &Adapter| !crate::engine::is_virtual_interface(&a.name, a.mac_is_zero);
-    match adapters.iter().find(|a| a.ipv4.contains(&route)) {
-        Some(a) if is_real(a) => return Ok(route),
-        // No adapter list: there is nothing better than the route address.
-        None if adapters.is_empty() => return Ok(route),
+    let owner = adapters
+        .iter()
+        .find_map(|a| a.ipv4.iter().find(|(ip, _)| *ip == route).map(|n| (a, *n)));
+    match owner {
+        Some((a, net)) if is_real(a) => return Ok(net),
+        // No adapter list: assume the usual home /24.
+        None if adapters.is_empty() => return Ok((route, 24)),
         _ => {}
     }
     adapters
         .iter()
         .filter(|a| is_real(a))
         .flat_map(|a| a.ipv4.iter().copied())
-        .find(|ip| ip.is_private())
+        .find(|(ip, _)| ip.is_private())
         .ok_or_else(|| {
             "Deep scan is off while a VPN or a virtual adapter carries the network \
              traffic, because the scan would go into that network. Disconnect the VPN, \
@@ -107,7 +112,7 @@ fn adapters() -> Vec<Adapter> {
                 .ip_networks()
                 .iter()
                 .filter_map(|n| match n.addr {
-                    std::net::IpAddr::V4(ip) => Some(ip),
+                    std::net::IpAddr::V4(ip) => Some((ip, n.prefix)),
                     std::net::IpAddr::V6(_) => None,
                 })
                 .collect(),
@@ -165,11 +170,45 @@ fn read_arp() -> Result<Vec<ArpEntry>, String> {
 /// wait, and the ARP table. Call it without holding the store lock.
 pub fn discover(deep: bool) -> Result<Vec<ArpEntry>, String> {
     if deep {
-        let targets = sweep_targets(pick_lan_ipv4(local_ipv4()?, &adapters())?)?;
-        sweep(&targets)?;
+        let (lan, _) = pick_lan(local_ipv4()?, &adapters())?;
+        sweep(&sweep_targets(lan)?)?;
         std::thread::sleep(SWEEP_WAIT);
     }
-    read_arp()
+    let entries = read_arp()?;
+    // Keep only the home network. The ARP table also lists neighbors on
+    // virtual adapters (WSL, Hyper-V, VPNs), which are not LAN devices. If
+    // the LAN is unknown, keep everything.
+    Ok(match current_lan() {
+        Some(net) => on_network(entries, net),
+        None => entries,
+    })
+}
+
+/// The home network (address, prefix) of this computer, if it can be found.
+pub fn current_lan() -> Option<(Ipv4Addr, u8)> {
+    let route = local_ipv4().ok()?;
+    pick_lan(route, &adapters()).ok()
+}
+
+/// `ip` is in the network `net` (address, prefix). Prefixes shorter than
+/// /16 count as /16, so a mistaken /8 does not let in the virtual networks
+/// of 10.x or 172.16.x.
+pub fn in_network(ip: Ipv4Addr, net: (Ipv4Addr, u8)) -> bool {
+    let prefix = u32::from(net.1.clamp(16, 32));
+    let mask = if prefix == 32 {
+        u32::MAX
+    } else {
+        !(u32::MAX >> prefix)
+    };
+    u32::from(ip) & mask == u32::from(net.0) & mask
+}
+
+/// The entries whose address is in the network `net` (see [`in_network`]).
+pub fn on_network(entries: Vec<ArpEntry>, net: (Ipv4Addr, u8)) -> Vec<ArpEntry> {
+    entries
+        .into_iter()
+        .filter(|e| in_network(e.ip, net))
+        .collect()
 }
 
 /// Saves the found entries and returns them as devices, sorted by IP.
@@ -215,7 +254,7 @@ mod tests {
         Adapter {
             name: name.into(),
             mac_is_zero,
-            ipv4: ips.iter().map(|&o| Ipv4Addr::from(o)).collect(),
+            ipv4: ips.iter().map(|&o| (Ipv4Addr::from(o), 24)).collect(),
         }
     }
 
@@ -226,9 +265,9 @@ mod tests {
             adapter("vEthernet (WSL)", false, &[[172, 29, 208, 1]]),
         ];
         let route = Ipv4Addr::new(192, 168, 1, 152);
-        assert_eq!(pick_lan_ipv4(route, &list), Ok(route));
+        assert_eq!(pick_lan(route, &list), Ok((route, 24)));
         // Without an adapter list, the route address is all there is.
-        assert_eq!(pick_lan_ipv4(route, &[]), Ok(route));
+        assert_eq!(pick_lan(route, &[]), Ok((route, 24)));
     }
 
     #[test]
@@ -238,8 +277,8 @@ mod tests {
             adapter("Ethernet", false, &[[192, 168, 0, 7]]),
         ];
         assert_eq!(
-            pick_lan_ipv4(Ipv4Addr::new(10, 20, 30, 45), &list),
-            Ok(Ipv4Addr::new(192, 168, 0, 7))
+            pick_lan(Ipv4Addr::new(10, 20, 30, 45), &list),
+            Ok((Ipv4Addr::new(192, 168, 0, 7), 24))
         );
     }
 
@@ -249,8 +288,28 @@ mod tests {
             adapter("utun3", true, &[[10, 20, 30, 45]]),
             adapter("Ethernet", false, &[[203, 0, 113, 9]]),
         ];
-        let err = pick_lan_ipv4(Ipv4Addr::new(10, 20, 30, 45), &list).unwrap_err();
+        let err = pick_lan(Ipv4Addr::new(10, 20, 30, 45), &list).unwrap_err();
         assert!(err.contains("VPN"), "{err}");
+    }
+
+    #[test]
+    fn only_devices_on_the_home_network_are_kept() {
+        let entries = vec![
+            entry([192, 168, 1, 1], "b8:f8:53:b8:cb:6d"),
+            entry([172, 29, 217, 233], "00:15:5d:5a:84:72"), // WSL
+            entry([192, 168, 1, 158], "12:7d:1f:01:ba:64"),
+            entry([192, 168, 2, 9], "aa:bb:cc:00:11:22"),
+        ];
+        let kept = on_network(entries.clone(), (Ipv4Addr::new(192, 168, 1, 152), 24));
+        let ips: Vec<_> = kept.iter().map(|e| e.ip.to_string()).collect();
+        assert_eq!(ips, ["192.168.1.1", "192.168.1.158"]);
+        // A /16 home network keeps both 192.168 subnets.
+        assert_eq!(
+            on_network(entries.clone(), (Ipv4Addr::new(192, 168, 1, 152), 16)).len(),
+            3
+        );
+        // A /8 counts as /16, so 172.29.x stays out of a 172.16.x LAN.
+        assert!(on_network(entries, (Ipv4Addr::new(172, 16, 0, 5), 8)).is_empty());
     }
 
     #[test]

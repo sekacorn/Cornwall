@@ -401,7 +401,10 @@ mod tests {
         let caps = src.capabilities();
         assert_eq!(caps.platform, std::env::consts::OS);
         if !caps.per_app_traffic {
-            assert!(!caps.notes.is_empty(), "a disabled feature needs a note");
+            assert!(
+                !caps.notes.is_empty() || !caps.info.is_empty(),
+                "a disabled feature needs a note"
+            );
         }
     }
 

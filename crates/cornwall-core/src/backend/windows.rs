@@ -247,6 +247,7 @@ pub fn start() -> Box<dyn TrafficSource> {
         firewall: elevated,
         shaping: false,
         notes: Vec::new(),
+        info: Vec::new(),
     };
 
     let counters = Counters::new();
@@ -265,7 +266,7 @@ pub fn start() -> Box<dyn TrafficSource> {
     if !elevated {
         caps.notes.push(NOTE_FIREWALL_NEEDS_ADMIN.into());
     }
-    caps.notes.push(NOTE_SHAPING.into());
+    caps.info.push(NOTE_SHAPING.into());
 
     match result {
         Ok(session) => Box::new(WindowsSource {
@@ -370,7 +371,7 @@ mod tests {
         let src = start();
         let c = src.capabilities();
         assert_eq!(c.platform, "windows");
-        assert!(c.notes.iter().any(|n| n.contains("Speed limits")));
+        assert!(c.info.iter().any(|n| n.contains("Speed limits")));
         if !c.elevated {
             assert!(!c.firewall);
             assert!(c.notes.iter().any(|n| n.contains("Blocking apps")));

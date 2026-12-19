@@ -1,0 +1,123 @@
+// Types and calls for the Rust engine. The types mirror
+// crates/cornwall-core/src/model.rs (snake_case keys, Unix seconds,
+// rates in bytes per second).
+
+import { invoke } from "@tauri-apps/api/core";
+
+export interface AppTraffic {
+  pid: number;
+  name: string;
+  exe: string | null;
+  rx_bps: number;
+  tx_bps: number;
+  rx_total: number;
+  tx_total: number;
+}
+
+export interface RatePoint {
+  ts: number;
+  rx_bps: number;
+  tx_bps: number;
+}
+
+export interface Capabilities {
+  platform: string;
+  elevated: boolean;
+  per_app_traffic: boolean;
+  firewall: boolean;
+  shaping: boolean;
+  notes: string[];
+  /** Fixed facts about this version; shown less prominently. */
+  info: string[];
+}
+
+export interface Snapshot {
+  seq: number;
+  ts: number;
+  rx_bps: number;
+  tx_bps: number;
+  apps: AppTraffic[];
+  history: RatePoint[];
+  capabilities: Capabilities;
+  store_error: string | null;
+}
+
+export interface Connection {
+  protocol: string;
+  local_addr: string;
+  local_port: number;
+  remote_addr: string | null;
+  remote_port: number | null;
+  state: string | null;
+  pid: number | null;
+  process: string | null;
+}
+
+export interface Device {
+  ip: string;
+  mac: string;
+  custom_name: string | null;
+  is_new: boolean;
+  randomized_mac: boolean;
+  first_seen: number;
+  last_seen: number;
+}
+
+export interface DataPlan {
+  cap_bytes: number;
+  cycle_day: number;
+  warn_percent: number;
+}
+
+export interface DataPlanStatus {
+  plan: DataPlan;
+  cycle_start: number;
+  cycle_end: number;
+  used_bytes: number;
+  percent: number;
+  warn: boolean;
+  over: boolean;
+}
+
+export interface AppUsage {
+  name: string;
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+export interface BlockRule {
+  path: string;
+  created: number;
+  expires: number | null;
+}
+
+/** Calls a command. Errors from Rust are strings; anything else becomes one. */
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (e) {
+    throw new Error(typeof e === "string" ? e : String(e));
+  }
+}
+
+export const api = {
+  snapshot: () => call<Snapshot>("snapshot"),
+  connections: () => call<Connection[]>("connections"),
+  scanDevices: (deep: boolean) => call<Device[]>("scan_devices", { deep }),
+  knownDevices: () => call<Device[]>("known_devices"),
+  renameDevice: (mac: string, name: string) => call<void>("rename_device", { mac, name }),
+  topApps: (hours: number) => call<AppUsage[]>("top_apps", { hours }),
+  planStatus: () => call<DataPlanStatus>("plan_status"),
+  setPlan: (plan: DataPlan) => call<DataPlanStatus>("set_plan", { plan }),
+  blockApp: (path: string, minutes: number | null) =>
+    call<BlockRule>("block_app", { path, minutes }),
+  unblockApp: (path: string) => call<void>("unblock_app", { path }),
+  listBlocks: () => call<BlockRule[]>("list_blocks"),
+  relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
+  ownExe: () => call<string | null>("own_exe"),
+};
+
+/** The message of an error thrown by `api`. */
+export function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}

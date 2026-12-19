@@ -80,7 +80,8 @@ pub fn start() -> Box<dyn TrafficSource> {
         per_app_traffic: false,
         firewall: false,
         shaping: false,
-        notes: vec![NOTE_MONITOR_ONLY.into()],
+        notes: Vec::new(),
+        info: vec![NOTE_MONITOR_ONLY.into()],
     };
 
     let counters = Counters::new();
@@ -178,7 +179,7 @@ mod tests {
         let c = src.capabilities();
         assert_eq!(c.platform, "macos");
         assert!(!c.firewall && !c.shaping);
-        assert!(c.notes.iter().any(|n| n.contains("not available on macOS")));
+        assert!(c.info.iter().any(|n| n.contains("not available on macOS")));
         if c.per_app_traffic {
             assert!(src.counters().is_absolute());
         }

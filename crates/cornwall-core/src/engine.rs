@@ -53,6 +53,19 @@ fn unix_now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The full path of the running Cornwall executable, if the OS reports it.
+pub fn own_exe() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
+/// `path` is the running Cornwall executable. Letter case is ignored, as
+/// in Windows paths.
+fn is_own_exe(path: &str) -> bool {
+    own_exe().is_some_and(|me| me.eq_ignore_ascii_case(path))
+}
+
 pub fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -710,11 +723,24 @@ impl Engine {
             .map_err(|e| e.to_string())
     }
 
-    /// Every device that Cornwall has seen, ordered by MAC address.
+    /// Every device that Cornwall has seen on the current home network.
+    /// Devices of other networks (another Wi-Fi, a virtual machine) stay
+    /// saved but are not listed.
     pub fn known_devices(&self) -> Result<Vec<Device>, String> {
-        lock(&self.shared.store)
+        let lan = crate::devices::current_lan();
+        let all = lock(&self.shared.store)
             .devices()
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        Ok(match lan {
+            Some(net) => all
+                .into_iter()
+                .filter(|d| {
+                    d.ip.parse()
+                        .is_ok_and(|ip| crate::devices::in_network(ip, net))
+                })
+                .collect(),
+            None => all,
+        })
     }
 
     // ---- Firewall blocks ----
@@ -726,6 +752,11 @@ impl Engine {
         // Bad input gets its own message, before the rights check.
         crate::firewall::validate_path(path)?;
         crate::firewall::validate_minutes(minutes)?;
+        if is_own_exe(path) {
+            return Err(
+                "Cornwall cannot block itself. It would stop its own network scans.".into(),
+            );
+        }
         self.require_firewall()?;
         let _fw = lock(&self.shared.firewall);
         let rule = crate::firewall::block(path, minutes, unix_now())?;

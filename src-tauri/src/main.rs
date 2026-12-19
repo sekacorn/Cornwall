@@ -101,6 +101,7 @@ fn main() {
             commands::unblock_app,
             commands::list_blocks,
             commands::data_dir,
+            commands::own_exe,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!());

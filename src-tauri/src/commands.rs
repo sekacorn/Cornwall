@@ -105,6 +105,13 @@ pub async fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockRule>, S
     blocking(state, |e| e.list_blocks()).await
 }
 
+/// The full path of the running Cornwall executable. The Firewall tab
+/// leaves it out of the list, because Cornwall cannot block itself.
+#[tauri::command]
+pub fn own_exe() -> Option<String> {
+    cornwall_core::engine::own_exe()
+}
+
 /// The folder where Cornwall keeps its data, or the reason it has none.
 #[tauri::command]
 pub fn data_dir(state: State<'_, AppState>) -> Result<String, String> {

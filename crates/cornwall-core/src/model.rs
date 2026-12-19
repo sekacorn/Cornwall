@@ -46,8 +46,14 @@ pub struct Capabilities {
     pub firewall: bool,
     /// Cornwall can limit the speed of an app.
     pub shaping: bool,
-    /// Plain-language notes that explain what is off and why.
+    /// Plain-language notes that explain what is off and why, and that the
+    /// user can change (for example, by restarting as administrator).
     pub notes: Vec<String>,
+    /// Plain-language facts about this version that the user cannot change
+    /// (for example, a feature that does not exist yet). The UI shows them
+    /// less prominently than `notes`.
+    #[serde(default)]
+    pub info: Vec<String>,
 }
 
 impl Capabilities {
@@ -60,6 +66,7 @@ impl Capabilities {
             firewall: false,
             shaping: false,
             notes: vec![note.into()],
+            info: Vec::new(),
         }
     }
 }
