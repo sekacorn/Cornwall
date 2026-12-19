@@ -4,6 +4,7 @@
 mod commands;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use commands::AppState;
 use cornwall_core::datadir;
@@ -11,8 +12,11 @@ use cornwall_core::engine::Engine;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Manager, RunEvent, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 const MAIN_WINDOW: &str = "main";
+/// How often waiting alerts are shown. The engine applies the rate limits.
+const ALERT_POLL: Duration = Duration::from_secs(5);
 
 /// Opens the data folder (next to the exe, else the OS data folder) and
 /// starts the engine. An error is kept for the UI; the app still opens.
@@ -25,6 +29,31 @@ fn start_engine(app: &App) -> AppState {
         eprintln!("{e}");
     }
     AppState(engine)
+}
+
+/// Shows the engine's alerts as system notifications, on its own thread.
+/// The thread ends with the process.
+fn start_alerts(app: &App, engine: Arc<Engine>) {
+    let handle = app.handle().clone();
+    let spawned = std::thread::Builder::new()
+        .name("cornwall-alerts".into())
+        .spawn(move || loop {
+            std::thread::sleep(ALERT_POLL);
+            for alert in engine.take_alerts() {
+                let shown = handle
+                    .notification()
+                    .builder()
+                    .title(&alert.title)
+                    .body(&alert.body)
+                    .show();
+                if let Err(e) = shown {
+                    eprintln!("Cornwall could not show a notification: {e}");
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        eprintln!("Cornwall could not start its alert thread: {e}");
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -68,8 +97,12 @@ fn build_tray(app: &App) -> tauri::Result<()> {
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let state = start_engine(app);
+            if let Ok(engine) = &state.0 {
+                start_alerts(app, Arc::clone(engine));
+            }
             app.manage(state);
             // Without a tray, closing the window would hide Cornwall with no
             // way back, so a tray error is reported but the app still runs.
@@ -102,6 +135,8 @@ fn main() {
             commands::list_blocks,
             commands::data_dir,
             commands::own_exe,
+            commands::alert_settings,
+            commands::set_alert_settings,
             commands::relaunch_as_admin,
         ])
         .build(tauri::generate_context!());

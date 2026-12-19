@@ -10,6 +10,7 @@ Cornwall shows:
 - The open network connections.
 - The devices on your home network.
 - Your data use in the current month, compared to your data cap.
+- Alerts for a new device, a new app and your data cap.
 
 On Windows, Cornwall can also block the network traffic of an app.
 
@@ -26,6 +27,7 @@ The LAN scan starts only when you click a scan button.
 | Open connections | Yes | Yes |
 | LAN devices (quick scan and deep scan) | Yes | Yes |
 | Data plan and data cap warning | Yes | Yes |
+| Alerts (new device, new app, data plan) | Yes | Yes |
 | Block an app | Yes, as administrator | No |
 | Speed limit per app | No | No |
 | Tray icon (menu bar on macOS) | Yes | Yes |
@@ -111,6 +113,24 @@ It keeps its data next to itself, the same as on Windows.
   The bar becomes amber at the warning level and red at 100 %.
 - **Firewall** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
   Click **Unblock** to remove a block.
+- **Settings**: turn each alert on or off.
+
+### Alerts
+
+Cornwall shows alerts as system notifications. All alerts are on at the first start.
+
+- **New device**: every 5 minutes, Cornwall reads the list of devices that your computer knows.
+  This sends nothing on the network.
+  The first check only learns the devices that are already on your network.
+- **New app**: an app uses the network for the first time.
+  On a new data folder, Cornwall learns your apps for 10 minutes before it shows these alerts.
+- **Data plan**: one alert at your warning level and one alert at your data cap, in each cycle.
+  When you change the data plan, these alerts can occur again.
+
+To prevent too many alerts, Cornwall shows at most one alert of each type in 5 minutes.
+It shows at most 6 alerts for new devices and new apps in one hour.
+Cornwall puts the events of that time into the next alert.
+The data plan alerts do not wait for the hourly limit.
 
 When you close the window, Cornwall continues to run in the tray.
 To stop Cornwall, right-click the tray icon and click **Quit**.

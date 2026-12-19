@@ -26,6 +26,7 @@ use chrono::{Datelike, Local, Months, NaiveDate, TimeZone};
 use netstat2::{get_sockets_info, AddressFamilyFlags, ProtocolFlags, ProtocolSocketInfo};
 use sysinfo::{Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
+use crate::alerts::{is_placeholder_name, plan_level, Alert, AlertSettings, Alerter};
 use crate::backend::{self, delta, PidBytes, TrafficSource};
 use crate::model::{
     AppTraffic, AppUsage, BlockRule, Capabilities, Connection, DataPlan, DataPlanStatus, Device,
@@ -43,6 +44,12 @@ const RETENTION_SECS: i64 = 90 * 86_400;
 const PRUNE_EVERY_SECS: i64 = 86_400;
 /// How often (in ticks) to forget PIDs of processes that have exited.
 const REAP_EVERY_TICKS: u64 = 30;
+/// How often the sampler reads the ARP table for new-device alerts. The
+/// read sends nothing on the network.
+const DEVICE_CHECK_EVERY_TICKS: u64 = 5 * 60;
+/// On a fresh database, apps are learned without alerts for this long, so
+/// the first start does not alert for every app.
+const LEARN_APPS_SECS: i64 = 10 * 60;
 /// Longest history query, in hours (the retention time).
 const MAX_HISTORY_HOURS: u32 = 90 * 24;
 
@@ -508,6 +515,24 @@ struct Shared {
     /// Held for every firewall change (block, unblock, expiry), so they
     /// never run at the same time for the same program.
     firewall: Mutex<()>,
+    alerter: Mutex<Alerter>,
+    alert_settings: RwLock<AlertSettings>,
+}
+
+/// Usage in the current data plan cycle. Locks the store, then the live data.
+fn plan_status_of(shared: &Shared) -> Result<DataPlanStatus, String> {
+    let store = lock(&shared.store);
+    let plan = store.data_plan().map_err(|e| e.to_string())?;
+    let (start_d, end_d) = cycle_bounds(Local::now().date_naive(), plan.cycle_day);
+    let (start, end) = (local_midnight(start_d), local_midnight(end_d));
+    let (rx, tx) = store.total_since(start).map_err(|e| e.to_string())?;
+    let pending = read(&shared.live).pending.clone();
+    drop(store);
+    let mut used = rx.saturating_add(tx);
+    if pending.minute >= minute_start(start) {
+        used = used.saturating_add(pending.rx).saturating_add(pending.tx);
+    }
+    Ok(plan_status_from(plan, used, start, end))
 }
 
 /// The running engine. Create one with [`Engine::start`]. Dropping it stops
@@ -535,6 +560,8 @@ impl Engine {
             .map_err(|e| format!("Cornwall could not open its database {}: {e}", db.display()))?;
 
         let now = unix_now();
+        // A damaged or unreadable setting falls back to all alerts on.
+        let alert_settings = store.alert_settings().unwrap_or_default();
         let shared = Arc::new(Shared {
             data_dir: data_dir.to_path_buf(),
             store: Mutex::new(store),
@@ -551,6 +578,8 @@ impl Engine {
             }),
             procs: Mutex::new(ProcCache::new()),
             firewall: Mutex::new(()),
+            alerter: Mutex::new(Alerter::new()),
+            alert_settings: RwLock::new(alert_settings),
         });
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -677,25 +706,17 @@ impl Engine {
 
     /// Usage in the current data plan cycle.
     pub fn plan_status(&self) -> Result<DataPlanStatus, String> {
-        let store = lock(&self.shared.store);
-        let plan = store.data_plan().map_err(|e| e.to_string())?;
-        let (start_d, end_d) = cycle_bounds(Local::now().date_naive(), plan.cycle_day);
-        let (start, end) = (local_midnight(start_d), local_midnight(end_d));
-        let (rx, tx) = store.total_since(start).map_err(|e| e.to_string())?;
-        let pending = read(&self.shared.live).pending.clone();
-        drop(store);
-        let mut used = rx.saturating_add(tx);
-        if pending.minute >= minute_start(start) {
-            used = used.saturating_add(pending.rx).saturating_add(pending.tx);
-        }
-        Ok(plan_status_from(plan, used, start, end))
+        plan_status_of(&self.shared)
     }
 
     /// Validates and saves the plan, then returns the new status.
+    /// The levels of the new plan alert again, also in the current cycle.
     pub fn set_plan(&self, plan: DataPlan) -> Result<DataPlanStatus, String> {
-        lock(&self.shared.store)
-            .set_data_plan(&plan)
-            .map_err(|e| e.to_string())?;
+        {
+            let store = lock(&self.shared.store);
+            store.set_data_plan(&plan).map_err(|e| e.to_string())?;
+            store.clear_plan_alerted().map_err(|e| e.to_string())?;
+        }
         self.plan_status()
     }
 
@@ -741,6 +762,31 @@ impl Engine {
                 .collect(),
             None => all,
         })
+    }
+
+    // ---- Alerts ----
+
+    pub fn alert_settings(&self) -> AlertSettings {
+        *read(&self.shared.alert_settings)
+    }
+
+    /// Saves which alerts are on. Waiting alerts of kinds turned off are dropped.
+    pub fn set_alert_settings(&self, settings: AlertSettings) -> Result<(), String> {
+        lock(&self.shared.store)
+            .set_alert_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        *write(&self.shared.alert_settings) = settings;
+        lock(&self.shared.alerter).apply_settings(settings);
+        Ok(())
+    }
+
+    /// The alerts to show now. The rate limits are applied here, so call
+    /// it every few seconds; events held back come out in a later call.
+    pub fn take_alerts(&self) -> Vec<Alert> {
+        let settings = self.alert_settings();
+        let mut alerter = lock(&self.shared.alerter);
+        alerter.apply_settings(settings);
+        alerter.take(unix_now())
     }
 
     // ---- Firewall blocks ----
@@ -844,12 +890,27 @@ struct Sampler {
     prev_tick_ms: i64,
     /// Finished minutes whose write failed, oldest first.
     unsaved: VecDeque<MinuteBucket>,
+    /// App names that have used the network, to find new ones.
+    known_apps: HashSet<String>,
+    /// New apps are learned silently until this time (fresh database).
+    learn_apps_until: i64,
+    /// New-device alerts were on at the last device check. When they come
+    /// back on, the next check only learns: devices that joined while the
+    /// alert was off are not news.
+    device_alerts_on: bool,
     /// The last tick published a store error.
     had_store_error: bool,
 }
 
 impl Sampler {
     fn new(shared: Arc<Shared>) -> Self {
+        let known_apps = lock(&shared.store).known_apps().unwrap_or_default();
+        let learn_apps_until = if known_apps.is_empty() {
+            unix_now() + LEARN_APPS_SECS
+        } else {
+            0
+        };
+        let device_alerts_on = read(&shared.alert_settings).new_device;
         let timed = shared.source.counters().is_timed();
         let delay = usize::from(timed);
         Self {
@@ -866,6 +927,9 @@ impl Sampler {
             prev_tick_ms: unix_now_ms(),
             unsaved: VecDeque::new(),
             had_store_error: false,
+            known_apps,
+            learn_apps_until,
+            device_alerts_on,
         }
     }
 
@@ -980,6 +1044,25 @@ impl Sampler {
         });
         apps.truncate(MAX_APPS);
 
+        // New app names. Saved below, with the store lock.
+        let new_apps: Vec<String> = minute_apps
+            .iter()
+            .map(|(name, _, _)| name)
+            .filter(|n| !is_placeholder_name(n) && !self.known_apps.contains(*n))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if !new_apps.is_empty() {
+            self.known_apps.extend(new_apps.iter().cloned());
+            if now_ts >= self.learn_apps_until && read(&self.shared.alert_settings).new_app {
+                let mut alerter = lock(&self.shared.alerter);
+                for n in &new_apps {
+                    alerter.new_app(n.clone());
+                }
+            }
+        }
+
         // 5. Publish, and close the minute if a new one started.
         let minute = minute_start(now_ts);
         // Lock order: store, then live. The store lock is held across the
@@ -1016,6 +1099,11 @@ impl Sampler {
             queue_unsaved(&mut self.unsaved, b);
         }
         let mut error = save_unsaved(&mut self.unsaved, &mut store);
+        if !new_apps.is_empty() {
+            if let Err(e) = store.add_known_apps(&new_apps, now_ts) {
+                error.get_or_insert_with(|| store_error_text(&e));
+            }
+        }
 
         // 6. Maintenance, once a minute.
         let maintenance = self.last_maintenance_minute != Some(minute);
@@ -1039,9 +1127,71 @@ impl Sampler {
         drop(store);
         if maintenance {
             self.expire_blocks(now_ts);
+            self.check_plan();
+        }
+        if self.ticks.is_multiple_of(DEVICE_CHECK_EVERY_TICKS) {
+            self.check_devices(now_ts);
         }
         if self.ticks.is_multiple_of(REAP_EVERY_TICKS) {
             self.forget_exited(&counters);
+        }
+    }
+
+    /// Reports a data plan level once per cycle. Runs once a minute.
+    fn check_plan(&self) {
+        if !read(&self.shared.alert_settings).data_plan {
+            return;
+        }
+        let Ok(status) = plan_status_of(&self.shared) else {
+            return;
+        };
+        let Some(level) = plan_level(status.plan.cap_bytes, status.warn, status.over) else {
+            return;
+        };
+        let store = lock(&self.shared.store);
+        let done = store
+            .plan_alerted()
+            .ok()
+            .flatten()
+            .is_some_and(|(cycle, l)| cycle == status.cycle_start && l >= level);
+        // Save first: if the save fails, no alert, so no repeat every minute.
+        if done || store.set_plan_alerted(status.cycle_start, level).is_err() {
+            return;
+        }
+        drop(store);
+        lock(&self.shared.alerter).plan_level(level, status.percent);
+    }
+
+    /// Reads the ARP table (nothing is sent) and reports devices that
+    /// Cornwall had never seen. The first check on a fresh database, and
+    /// the first check after the alert is turned back on, only learn, so
+    /// they do not alert for every device in the house.
+    fn check_devices(&mut self, now: i64) {
+        let on = read(&self.shared.alert_settings).new_device;
+        let turned_on = on && !self.device_alerts_on;
+        self.device_alerts_on = on;
+        if !on {
+            return;
+        }
+        let Ok(entries) = crate::devices::discover(false) else {
+            return;
+        };
+        let store = lock(&self.shared.store);
+        let learning = turned_on || store.device_count().map_or(true, |n| n == 0);
+        let Ok(devices) = crate::devices::record(&store, &entries, now) else {
+            return;
+        };
+        drop(store);
+        if learning {
+            return;
+        }
+        let mut alerter = lock(&self.shared.alerter);
+        for d in devices.into_iter().filter(|d| d.is_new) {
+            let label = match &d.custom_name {
+                Some(n) => format!("{n} ({})", d.ip),
+                None => format!("{} ({})", d.ip, d.mac),
+            };
+            alerter.new_device(label);
         }
     }
 

@@ -133,3 +133,7 @@ td.path { word-break: break-all; }
 .plan-form input { width: 140px; }
 .info-line { color: var(--muted); font-size: 12px; margin: -4px 0 12px; }
 .count { color: var(--muted); font-size: 12px; margin-left: 8px; }
+.settings-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; max-width: 720px; }
+.setting { display: flex; gap: 12px; align-items: flex-start; background: var(--panel); border-radius: 8px; padding: 12px 14px; cursor: pointer; }
+.setting input { margin-top: 3px; width: 16px; height: 16px; }
+.setting > span { display: flex; flex-direction: column; gap: 4px; }

@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use cornwall_core::alerts::AlertSettings;
 use cornwall_core::engine::Engine;
 use cornwall_core::model::{
     AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, Snapshot, UsageBucket,
@@ -103,6 +104,19 @@ pub async fn unblock_app(state: State<'_, AppState>, path: String) -> Result<(),
 #[tauri::command]
 pub async fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockRule>, String> {
     blocking(state, |e| e.list_blocks()).await
+}
+
+#[tauri::command]
+pub fn alert_settings(state: State<'_, AppState>) -> Result<AlertSettings, String> {
+    Ok(state.engine()?.alert_settings())
+}
+
+#[tauri::command]
+pub async fn set_alert_settings(
+    state: State<'_, AppState>,
+    settings: AlertSettings,
+) -> Result<(), String> {
+    blocking(state, move |e| e.set_alert_settings(settings)).await
 }
 
 /// The full path of the running Cornwall executable. The Firewall tab

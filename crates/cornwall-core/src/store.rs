@@ -5,16 +5,20 @@
 //! the start of the minute (`ts - ts % 60`). Byte counts are stored as
 //! SQLite `INTEGER` (i64) and clamp at `i64::MAX`.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::alerts::{AlertSettings, PlanLevel};
 use crate::model::{AppUsage, BlockRule, DataPlan, Device, UsageBucket};
 use crate::parsers::{is_randomized_mac, normalize_mac};
 
 const SCHEMA_VERSION: i32 = 1;
 const DATA_PLAN_KEY: &str = "data_plan";
+const ALERT_SETTINGS_KEY: &str = "alert_settings";
+const PLAN_ALERTED_KEY: &str = "plan_alerted";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS total_minute (
@@ -40,6 +44,10 @@ CREATE TABLE IF NOT EXISTS devices (
     first_seen  INTEGER NOT NULL,
     last_seen   INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS known_apps (
+    name       TEXT PRIMARY KEY,
+    first_seen INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS blocks (
     path    TEXT PRIMARY KEY,
     created INTEGER NOT NULL,
@@ -242,6 +250,89 @@ impl Store {
             params![DATA_PLAN_KEY, json],
         )?;
         Ok(())
+    }
+
+    fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let json: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        // A damaged value counts as missing, so the app still starts.
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    fn set_setting<T: serde::Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let json = serde_json::to_string(value)
+            .map_err(|e| StoreError::Invalid(format!("Could not save a setting: {e}")))?;
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, json],
+        )?;
+        Ok(())
+    }
+
+    /// Which alerts are on. All are on until the user changes them.
+    pub fn alert_settings(&self) -> Result<AlertSettings> {
+        Ok(self.setting(ALERT_SETTINGS_KEY)?.unwrap_or_default())
+    }
+
+    pub fn set_alert_settings(&self, settings: &AlertSettings) -> Result<()> {
+        self.set_setting(ALERT_SETTINGS_KEY, settings)
+    }
+
+    /// The highest data plan level already alerted, and the start of the
+    /// cycle in which it was alerted.
+    pub fn plan_alerted(&self) -> Result<Option<(i64, PlanLevel)>> {
+        self.setting(PLAN_ALERTED_KEY)
+    }
+
+    pub fn set_plan_alerted(&self, cycle_start: i64, level: PlanLevel) -> Result<()> {
+        self.set_setting(PLAN_ALERTED_KEY, &(cycle_start, level))
+    }
+
+    /// Forgets the data plan alerts, so the levels of a changed plan alert again.
+    pub fn clear_plan_alerted(&self) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM settings WHERE key = ?1", [PLAN_ALERTED_KEY])?;
+        Ok(())
+    }
+
+    // ---- known apps ----
+
+    /// Every app name that has used the network: the saved list, plus the
+    /// names in the traffic history (from before the list existed).
+    pub fn known_apps(&self) -> Result<HashSet<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT name FROM known_apps UNION SELECT DISTINCT app FROM app_minute")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<HashSet<_>, _>>()?;
+        Ok(names)
+    }
+
+    /// Saves app names as known. Names that are already known stay as they are.
+    pub fn add_known_apps(&mut self, names: &[String], now: i64) -> Result<()> {
+        let t = self.conn.transaction()?;
+        for n in names {
+            t.execute(
+                "INSERT OR IGNORE INTO known_apps (name, first_seen) VALUES (?1, ?2)",
+                params![n, now],
+            )?;
+        }
+        t.commit()?;
+        Ok(())
+    }
+
+    /// The number of saved devices.
+    pub fn device_count(&self) -> Result<usize> {
+        let n: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM devices", [], |r| r.get(0))?;
+        Ok(usize::try_from(n).unwrap_or(0))
     }
 
     // ---- devices ----
@@ -531,6 +622,36 @@ mod tests {
         assert_eq!(s.devices().unwrap()[0].custom_name, None);
 
         assert!(s.rename_device("00:11:22:33:44:55", "x").is_err());
+    }
+
+    #[test]
+    fn alert_settings_and_plan_alerted_persist() {
+        let s = mem();
+        assert_eq!(s.alert_settings().unwrap(), AlertSettings::default());
+        let off = AlertSettings {
+            new_app: false,
+            ..AlertSettings::default()
+        };
+        s.set_alert_settings(&off).unwrap();
+        assert_eq!(s.alert_settings().unwrap(), off);
+
+        assert_eq!(s.plan_alerted().unwrap(), None);
+        s.set_plan_alerted(T0, PlanLevel::Warn).unwrap();
+        assert_eq!(s.plan_alerted().unwrap(), Some((T0, PlanLevel::Warn)));
+        s.clear_plan_alerted().unwrap();
+        assert_eq!(s.plan_alerted().unwrap(), None);
+    }
+
+    #[test]
+    fn known_apps_include_the_traffic_history() {
+        let mut s = mem();
+        s.add_minute(T0, 1, 1, &[app("old.exe", 1, 1)]).unwrap();
+        s.add_known_apps(&["new.exe".into(), "new.exe".into()], T0)
+            .unwrap();
+        let known = s.known_apps().unwrap();
+        assert!(known.contains("old.exe") && known.contains("new.exe"));
+        assert_eq!(known.len(), 2);
+        assert_eq!(s.device_count().unwrap(), 0);
     }
 
     #[test]

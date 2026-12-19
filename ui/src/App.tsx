@@ -6,9 +6,10 @@ import { Dashboard } from "./components/Dashboard";
 import { DataPlan } from "./components/DataPlan";
 import { Devices } from "./components/Devices";
 import { Firewall } from "./components/Firewall";
+import { Settings } from "./components/Settings";
 import { usePoll } from "./hooks";
 
-type Tab = "dashboard" | "connections" | "devices" | "plan" | "firewall";
+type Tab = "dashboard" | "connections" | "devices" | "plan" | "firewall" | "settings";
 
 export default function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
@@ -49,6 +50,7 @@ export default function App() {
   ];
   const showFirewall = caps.firewall || caps.platform === "windows";
   if (showFirewall) tabs.push({ id: "firewall", label: "Firewall" });
+  tabs.push({ id: "settings", label: "Settings" });
   const current = tab === "firewall" && !showFirewall ? "dashboard" : tab;
 
   return (
@@ -91,6 +93,9 @@ export default function App() {
           <Firewall apps={snap.apps} caps={caps} now={snap.ts} active={current === "firewall"} />
         </div>
       )}
+      <div hidden={current !== "settings"}>
+        <Settings />
+      </div>
     </main>
   );
 }

@@ -3,6 +3,7 @@
 //! This crate has no Tauri dependency. OS-specific code lives in `backend`,
 //! `firewall` (Windows) and `oscmd` (paths of the system tools).
 
+pub mod alerts;
 pub mod backend;
 pub mod datadir;
 pub mod devices;

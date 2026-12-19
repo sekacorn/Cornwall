@@ -85,6 +85,12 @@ export interface AppUsage {
   tx_bytes: number;
 }
 
+export interface AlertSettings {
+  new_device: boolean;
+  new_app: boolean;
+  data_plan: boolean;
+}
+
 export interface BlockRule {
   path: string;
   created: number;
@@ -115,6 +121,8 @@ export const api = {
   listBlocks: () => call<BlockRule[]>("list_blocks"),
   relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
   ownExe: () => call<string | null>("own_exe"),
+  alertSettings: () => call<AlertSettings>("alert_settings"),
+  setAlertSettings: (settings: AlertSettings) => call<void>("set_alert_settings", { settings }),
 };
 
 /** The message of an error thrown by `api`. */
