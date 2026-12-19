@@ -1,0 +1,121 @@
+name: Release
+
+# Builds the portable executables when a version tag (v0.1.0, ...) is pushed,
+# then publishes them with SHA-256 checksums on a GitHub release.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            binary: target/x86_64-pc-windows-msvc/release/Cornwall.exe
+            asset: Cornwall-windows-x64.exe
+          - name: macos-universal
+            os: macos-latest
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            binary: target/universal-apple-darwin/release/Cornwall
+            asset: Cornwall-macos-universal.zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the app version
+        shell: bash
+        run: |
+          app_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "v${app_version}" != "${GITHUB_REF_NAME}" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version ${app_version} in tauri.conf.json."
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            ui/package-lock.json
+
+      # Installs the Tauri CLI; postinstall also installs the ui/ packages.
+      - name: Install packages
+        run: npm ci
+
+      # --no-bundle: no installer, no .app bundle. One executable file.
+      - name: Build the portable executable
+        run: npm run build:portable -- --target ${{ matrix.target }}
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          cp "${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+
+      # zip keeps the executable bit, so the binary runs after unzip.
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir dist
+          lipo -info "${{ matrix.binary }}"
+          cp "${{ matrix.binary }}" dist/Cornwall
+          chmod +x dist/Cornwall
+          (cd dist && zip -X "${{ matrix.asset }}" Cornwall && rm Cornwall)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  release:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Make SHA-256 checksums
+        working-directory: dist
+        run: |
+          sha256sum Cornwall-windows-x64.exe Cornwall-macos-universal.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --title "Cornwall ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            dist/Cornwall-windows-x64.exe \
+            dist/Cornwall-macos-universal.zip \
+            dist/SHA256SUMS.txt

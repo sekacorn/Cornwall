@@ -3,19 +3,155 @@
 Cornwall is a portable network monitor for Windows and macOS.
 You run one executable. You do not install anything.
 
-Status: early development (v0.1 in progress).
+Cornwall shows:
 
-## Requirements
+- The current download and upload speed, with a graph of the last 5 minutes.
+- The network traffic of each app.
+- The open network connections.
+- The devices on your home network.
+- Your data use in the current month, compared to your data cap.
 
-You need these tools to build Cornwall:
+On Windows, Cornwall can also block the network traffic of an app.
+
+Cornwall does not send your data to the internet.
+The LAN scan is the only time that Cornwall sends data on its own.
+The LAN scan starts only when you click a scan button.
+
+## Features per operating system
+
+| Feature | Windows | macOS |
+|---|---|---|
+| Total download and upload speed | Yes | Yes |
+| Traffic per app | Yes, as administrator | Yes |
+| Open connections | Yes | Yes |
+| LAN devices (quick scan and deep scan) | Yes | Yes |
+| Data plan and data cap warning | Yes | Yes |
+| Block an app | Yes, as administrator | No |
+| Speed limit per app | No | No |
+| Tray icon (menu bar on macOS) | Yes | Yes |
+
+On macOS, Cornwall only monitors.
+To block an app on macOS, a program needs a signed network extension.
+A network extension must be installed in `/Applications`.
+Thus, a portable app cannot block apps on macOS.
+
+## Download
+
+1. Go to the [Releases](https://github.com/sekacorn/cornwall/releases) page.
+2. Download the file for your computer:
+   - Windows (64-bit Intel or AMD): `Cornwall-windows-x64.exe`
+   - macOS (Apple silicon or Intel): `Cornwall-macos-universal.zip`
+3. Optional: make sure that the file is correct.
+   Compare its SHA-256 checksum with the value in `SHA256SUMS.txt`.
+   - Windows (PowerShell): `Get-FileHash .\Cornwall-windows-x64.exe`
+   - macOS (Terminal): `shasum -a 256 Cornwall-macos-universal.zip`
+
+   The two values must be the same.
+   If they are not the same, do not run the file.
+
+You can put Cornwall in any folder, for example on a USB stick.
+
+## First run on Windows
+
+1. Double-click `Cornwall-windows-x64.exe`.
+2. Windows SmartScreen can show the message "Windows protected your PC".
+   This occurs because the file has no code signature.
+   To continue, click **More info**, then click **Run anyway**.
+3. Cornwall opens without administrator rights.
+   It shows the total speed, the connections, the devices and the data plan.
+
+Traffic per app and app blocking need administrator rights.
+To get these features, do one of these steps:
+
+- In Cornwall, click **Restart as administrator**. Then click **Yes** in the Windows prompt.
+- Right-click the executable and click **Run as administrator**.
+
+Windows needs Microsoft Edge WebView2.
+Windows 10 and Windows 11 include it.
+
+## First run on macOS
+
+1. Double-click `Cornwall-macos-universal.zip`. macOS extracts the file `Cornwall`.
+2. macOS adds a "quarantine" mark to files that you download.
+   Gatekeeper does not open a quarantined file that has no Apple signature.
+   To remove the mark, open Terminal in the folder of the file and run this command:
+
+   ```
+   xattr -d com.apple.quarantine Cornwall
+   ```
+
+3. Start Cornwall from Terminal:
+
+   ```
+   ./Cornwall
+   ```
+
+   You can also double-click `Cornwall` in Finder.
+   Finder then opens a Terminal window that stays open while Cornwall runs.
+
+Cornwall does not need administrator rights on macOS.
+
+### Why macOS gets a single file and not an `.app` folder
+
+The macOS download contains one executable file, not a `Cornwall.app` folder.
+The build makes no bundles: it does not make an installer, a `.dmg` or an `.app` folder.
+The single file runs from any folder, also from a USB stick, without installation.
+It keeps its data next to itself, the same as on Windows.
+
+## Use Cornwall
+
+- **Dashboard**: the current speeds, the graph of the last 5 minutes and the traffic of each app.
+  Click a column title to sort the table.
+- **Connections**: the open network connections. Type in the filter box to find an app, an address or a port.
+- **Devices**: click **Quick scan** to list the devices that your computer knows.
+  Click **Deep scan** to also contact each address on your home network.
+  Click a name to rename a device.
+  Scan only networks that you own or that you have permission to scan.
+- **Data Plan**: enter your data cap in GB, the day when your cycle starts and the warning level.
+  The bar becomes amber at the warning level and red at 100 %.
+- **Firewall** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
+  Click **Unblock** to remove a block.
+
+When you close the window, Cornwall continues to run in the tray.
+To stop Cornwall, right-click the tray icon and click **Quit**.
+
+## Where Cornwall keeps its data
+
+Cornwall keeps its data in the folder `cornwall-data`, next to the executable.
+Thus, the data moves with the executable, for example on a USB stick.
+
+If Cornwall cannot write to that folder, it uses the data folder of the operating system:
+
+- Windows: `%APPDATA%\io.github.sekacorn.cornwall`
+- macOS: `~/Library/Application Support/io.github.sekacorn.cornwall`
+
+The data folder contains one SQLite database, `cornwall.db`.
+Cornwall keeps the traffic history for 90 days.
+
+## Delete all data
+
+1. On Windows, unblock all apps first. Open the **Firewall** tab and click **Unblock** for each app.
+   If you do not do this step, the firewall rules stay after you delete the data.
+2. Stop Cornwall: right-click the tray icon and click **Quit**.
+3. Delete the folder `cornwall-data` next to the executable.
+4. Delete the operating system data folder if it exists (see the list above).
+5. Delete the executable.
+
+If firewall rules stay after you delete the data, remove them manually:
+
+1. Press **Windows + R**, type `wf.msc` and press **Enter**.
+2. In **Outbound Rules** and in **Inbound Rules**, delete each rule whose name starts with `Cornwall block:`.
+
+## Build from source
+
+You need these tools:
 
 - Rust (stable). Install it from https://rustup.rs.
 - Node.js 20 or later, with npm.
-- Windows: Microsoft Edge WebView2. Windows 10 and 11 include it.
 - Windows: the Visual Studio C++ Build Tools ("Desktop development with C++").
 - macOS: the Xcode Command Line Tools. Run `xcode-select --install`.
 
-## Build
+To build:
 
 1. Open a terminal in the project folder.
 2. Install the JavaScript packages:
@@ -36,9 +172,12 @@ You need these tools to build Cornwall:
    - Windows: `Cornwall.exe`
    - macOS: `Cornwall`
 
-The build does not make an installer.
+To make a macOS executable for Apple silicon and Intel, use this command:
 
-## Run
+```
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run build:portable -- --target universal-apple-darwin
+```
 
 To run Cornwall in development mode, use this command:
 
@@ -46,23 +185,33 @@ To run Cornwall in development mode, use this command:
 npm run dev
 ```
 
-The command starts the UI dev server and opens the app window.
-
-To run a release build, start the executable from `target/release/`.
-You can copy the executable to a USB stick and run it from there.
-
-## Check the code
+### Check the code
 
 Use these commands before you commit:
 
 ```
 cargo fmt --all --check
-cargo clippy --workspace -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p cornwall-core
 npm --prefix ui run build
 ```
 
-## Project layout
+### Make a release
+
+1. Set the same version in `src-tauri/tauri.conf.json` and in `Cargo.toml`.
+2. Commit and push the change.
+3. Push a tag with the version, for example:
+
+   ```
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+The `Release` workflow builds both executables.
+It then publishes them with `SHA256SUMS.txt` on the Releases page.
+The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
+
+### Project layout
 
 | Folder | Contents |
 |---|---|
