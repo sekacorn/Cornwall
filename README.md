@@ -3,6 +3,12 @@
 Cornwall is a portable network monitor for Windows and macOS.
 You run one executable. You do not install anything.
 
+![The Cornwall Dashboard: download and upload speed, a graph of the last 5 minutes and the traffic of each app](docs/screenshots/dashboard.png)
+
+![The Cornwall Connections tab: the open connections of each app, with protocol, addresses and state](docs/screenshots/connections.png)
+
+*Note: In these screenshots, app names and network addresses are blurred to protect private data.*
+
 Cornwall shows:
 
 - The current download and upload speed, with a graph of the last 5 minutes.
@@ -92,7 +98,32 @@ Windows 10 and Windows 11 include it.
    You can also double-click `Cornwall` in Finder.
    Finder then opens a Terminal window that stays open while Cornwall runs.
 
+4. If you close that Terminal window, macOS stops Cornwall.
+   `./Cornwall &` does not prevent this.
+   To close Terminal and keep Cornwall in the menu bar, start Cornwall with this command:
+
+   ```
+   nohup ./Cornwall > /dev/null 2>&1 &
+   ```
+
+   Then close the Terminal window.
+   To stop Cornwall, click its menu bar icon and click **Quit**.
+
 Cornwall does not need administrator rights on macOS.
+
+### How Cornwall reads traffic per app on macOS
+
+Cornwall runs the macOS tool `/usr/bin/nettop` once and reads its output:
+
+```
+nettop -P -L 0 -x -s 1 -J bytes_in,bytes_out
+```
+
+`nettop` is part of macOS.
+It gives the bytes that each process received and sent, every second.
+It does not need administrator rights.
+Cornwall does not capture packets and does not read the content of your traffic.
+The list of open connections comes from the socket tables of the system, without `lsof`.
 
 ### Why macOS gets a single file and not an `.app` folder
 
@@ -114,6 +145,10 @@ It keeps its data next to itself, the same as on Windows.
   The bar becomes amber at the warning level and red at 100 %.
 - **Block & Limit** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
   Click **Unblock** to remove a block.
+  Cornwall removes a temporary block when its time ends.
+  To do this, Cornwall must run as administrator.
+  If Cornwall is closed, or runs without administrator rights, when the time ends, the block stays.
+  Cornwall then removes the block in the first minute after it starts again as administrator.
   To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
   Click **Remove limit** to remove a limit.
 
@@ -175,6 +210,8 @@ If firewall rules stay after you delete the data, remove them manually:
 
 1. Press **Windows + R**, type `wf.msc` and press **Enter**.
 2. In **Outbound Rules** and in **Inbound Rules**, delete each rule whose name starts with `Cornwall block:`.
+   This includes the rules of temporary blocks (15 min and 1 h).
+   Windows does not remove these rules by itself. Only Cornwall removes them, while it runs as administrator.
 
 ## Build from source
 
