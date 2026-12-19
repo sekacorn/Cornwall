@@ -59,9 +59,13 @@ jobs:
             package-lock.json
             ui/package-lock.json
 
-      # Installs the Tauri CLI; postinstall also installs the ui/ packages.
+      # The Tauri CLI (root) and the UI packages (ui/), from their lock files.
+      # --ignore-scripts skips the root postinstall, which runs a plain
+      # `npm install` in ui/ for local use.
       - name: Install packages
-        run: npm ci
+        run: |
+          npm ci --ignore-scripts
+          npm --prefix ui ci
 
       # --no-bundle: no installer, no .app bundle. One executable file.
       - name: Build the portable executable

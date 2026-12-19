@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "license": "Apache-2.0",
   "scripts": {
-    "postinstall": "npm --prefix ui install",
+    "postinstall": "cd ui && npm install",
     "dev": "tauri dev",
     "build": "tauri build",
     "build:portable": "tauri build --no-bundle",
