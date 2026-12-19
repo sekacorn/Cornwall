@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::model::Capabilities;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -218,7 +220,11 @@ pub fn start() -> Box<dyn TrafficSource> {
     {
         macos::start()
     }
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::start()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let mut caps = Capabilities::none(
             "Per-app traffic is not available on this operating system. \

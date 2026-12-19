@@ -8,6 +8,7 @@
     "dev": "tauri dev",
     "build": "tauri build",
     "build:portable": "tauri build --no-bundle",
+    "build:appimage": "tauri build --bundles appimage",
     "icons": "node scripts/gen-icons.mjs"
   },
   "devDependencies": {

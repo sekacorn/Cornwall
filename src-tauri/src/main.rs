@@ -64,6 +64,38 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+/// On Linux the tray icon needs the appindicator library, which Tauri
+/// loads when the icon is made. Without it Tauri panics, and the release
+/// build aborts on a panic, so look for the library first.
+#[cfg(target_os = "linux")]
+fn tray_library_present() -> bool {
+    const NAMES: [&std::ffi::CStr; 4] = [
+        c"libayatana-appindicator3.so.1",
+        c"libayatana-appindicator3.so",
+        c"libappindicator3.so.1",
+        c"libappindicator3.so",
+    ];
+    NAMES.iter().any(|name| {
+        // SAFETY: `name` is a NUL-terminated string. A handle that dlopen
+        // returns is closed again at once; the library stays loadable.
+        unsafe {
+            let handle = libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL);
+            if handle.is_null() {
+                false
+            } else {
+                libc::dlclose(handle);
+                true
+            }
+        }
+    })
+}
+
+/// Windows and macOS have the tray built in.
+#[cfg(not(target_os = "linux"))]
+fn tray_library_present() -> bool {
+    true
+}
+
 /// Tray icon with Show and Quit. A left click on the icon shows the window.
 fn build_tray(app: &App) -> tauri::Result<()> {
     let show = MenuItemBuilder::with_id("show", "Show Cornwall").build(app)?;
@@ -107,7 +139,12 @@ fn main() {
             app.manage(state);
             // Without a tray, closing the window would hide Cornwall with no
             // way back, so a tray error is reported but the app still runs.
-            if let Err(e) = build_tray(app) {
+            if !tray_library_present() {
+                eprintln!(
+                    "Cornwall has no tray icon, because the library \
+                     libayatana-appindicator3 is not installed."
+                );
+            } else if let Err(e) = build_tray(app) {
                 eprintln!("Cornwall could not add its tray icon: {e}");
             }
             Ok(())

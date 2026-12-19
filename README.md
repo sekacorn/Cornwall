@@ -1,6 +1,6 @@
 # Cornwall
 
-Cornwall is a portable network monitor for Windows and macOS.
+Cornwall is a portable network monitor for Windows, macOS and Linux.
 You run one executable. You do not install anything.
 
 ![The Cornwall Dashboard: download and upload speed, a graph of the last 5 minutes and the traffic of each app](docs/screenshots/dashboard.png)
@@ -27,22 +27,23 @@ If you turn on host names in Settings, Cornwall also sends remote addresses to y
 
 ## Features per operating system
 
-| Feature | Windows | macOS |
-|---|---|---|
-| Total download and upload speed | Yes | Yes |
-| Traffic per app | Yes, as administrator | Yes |
-| Open connections | Yes | Yes |
-| LAN devices (quick scan and deep scan) | Yes | Yes |
-| Data plan and data cap warning | Yes | Yes |
-| Alerts (new device, new app, data plan) | Yes | Yes |
-| Host names and places of connections (optional) | Yes | Yes |
-| Maker of each LAN device (optional) | Yes | Yes |
-| Block an app | Yes, as administrator | No |
-| Upload speed limit per app | Yes, as administrator | No |
-| Download speed limit per app | No | No |
-| Tray icon (menu bar on macOS) | Yes | Yes |
+| Feature | Windows | macOS | Linux |
+|---|---|---|---|
+| Total download and upload speed | Yes | Yes | Yes |
+| Traffic per app | Yes, as administrator | Yes | TCP only (see [Linux](#first-run-on-linux)) |
+| Open connections | Yes | Yes | Yes |
+| LAN devices (quick scan and deep scan) | Yes | Yes | Yes |
+| Data plan and data cap warning | Yes | Yes | Yes |
+| Alerts (new device, new app, data plan) | Yes | Yes | Yes |
+| Host names and places of connections (optional) | Yes | Yes | Yes |
+| Maker of each LAN device (optional) | Yes | Yes | Yes |
+| Block an app | Yes, as administrator | No | No |
+| Upload speed limit per app | Yes, as administrator | No | No |
+| Download speed limit per app | No | No | No |
+| Tray icon (menu bar on macOS) | Yes | Yes | Yes, if the desktop shows tray icons |
 
-On macOS, Cornwall only monitors.
+On macOS and Linux, Cornwall only monitors.
+On Linux, blocking and speed limits need root rights and firewall rules for each app. A later version can add them.
 To block an app on macOS, a program needs a signed network extension.
 A network extension must be installed in `/Applications`.
 Thus, a portable app cannot block apps on macOS.
@@ -53,10 +54,13 @@ Thus, a portable app cannot block apps on macOS.
 2. Download the file for your computer:
    - Windows (64-bit Intel or AMD): `Cornwall-windows-x64.exe`
    - macOS (Apple silicon or Intel): `Cornwall-macos-universal.zip`
+   - Linux (64-bit Intel or AMD): `Cornwall-linux-x64.AppImage`.
+     The file `Cornwall-linux-x64` is the same program without its libraries (see [First run on Linux](#first-run-on-linux)).
 3. Optional: make sure that the file is correct.
    Compare its SHA-256 checksum with the value in `SHA256SUMS.txt`.
    - Windows (PowerShell): `Get-FileHash .\Cornwall-windows-x64.exe`
    - macOS (Terminal): `shasum -a 256 Cornwall-macos-universal.zip`
+   - Linux (terminal): `sha256sum Cornwall-linux-x64.AppImage`
 
    The two values must be the same.
    If they are not the same, do not run the file.
@@ -134,6 +138,55 @@ The macOS download contains one executable file, not a `Cornwall.app` folder.
 The build makes no bundles: it does not make an installer, a `.dmg` or an `.app` folder.
 The single file runs from any folder, also from a USB stick, without installation.
 It keeps its data next to itself, the same as on Windows.
+
+## First run on Linux
+
+1. Open a terminal in the folder of the file.
+2. Make the file executable:
+
+   ```
+   chmod +x Cornwall-linux-x64.AppImage
+   ```
+
+3. Start Cornwall:
+
+   ```
+   ./Cornwall-linux-x64.AppImage
+   ```
+
+   You can also double-click the file in your file manager.
+
+An AppImage is one file that contains Cornwall and the libraries that it needs.
+You do not install it.
+If the AppImage does not start and the message is about FUSE, start it with this command:
+
+```
+./Cornwall-linux-x64.AppImage --appimage-extract-and-run
+```
+
+The file `Cornwall-linux-x64` is smaller, but it uses the WebKitGTK 4.1 library of your system.
+Ubuntu 22.04 and later, Fedora and most GNOME desktops have this library.
+On other systems, install the package `libwebkit2gtk-4.1-0` (Debian and Ubuntu) or `webkit2gtk4.1` (Fedora).
+
+Cornwall does not need root rights on Linux.
+Do not start Cornwall with `sudo`, because the window then runs as root.
+
+### How Cornwall reads traffic per app on Linux
+
+Every second, Cornwall asks the Linux kernel for the list of TCP connections (the `sock_diag` interface, which the tool `ss` also uses).
+For each connection, the kernel gives the bytes received and the bytes sent.
+Cornwall finds the program of each connection in `/proc`.
+Cornwall does not capture packets and does not read the content of your traffic.
+
+This method has limits:
+
+- Cornwall counts only TCP traffic per app. UDP traffic shows only in the total speed. Browsers send some traffic over UDP (QUIC), and calls and games use UDP.
+- A connection that opens and closes within one second can be missed.
+- Without root rights, Cornwall sees only your own programs. The traffic of system services and of other users shows only in the total speed.
+
+The tray icon needs the library `libayatana-appindicator3`. The AppImage contains it.
+GNOME shows tray icons only with an extension, for example "AppIndicator and KStatusNotifierItem Support".
+Without a tray icon, Cornwall stops when you close its window.
 
 ## Use Cornwall
 
@@ -239,6 +292,7 @@ If Cornwall cannot write to that folder, it uses the data folder of the operatin
 
 - Windows: `%APPDATA%\io.github.sekacorn.cornwall`
 - macOS: `~/Library/Application Support/io.github.sekacorn.cornwall`
+- Linux: `~/.local/share/io.github.sekacorn.cornwall`
 
 The data folder contains one SQLite database, `cornwall.db`.
 Cornwall keeps the traffic history for 90 days.
@@ -268,6 +322,11 @@ You need these tools:
 - Node.js 20 or later, with npm.
 - Windows: the Visual Studio C++ Build Tools ("Desktop development with C++").
 - macOS: the Xcode Command Line Tools. Run `xcode-select --install`.
+- Linux (Debian and Ubuntu): run this command:
+
+  ```
+  sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+  ```
 
 To build:
 
@@ -289,6 +348,15 @@ To build:
 4. Find the executable in `target/release/`.
    - Windows: `Cornwall.exe`
    - macOS: `Cornwall`
+   - Linux: `Cornwall`
+
+To make the Linux AppImage, use this command:
+
+```
+npm run build:appimage
+```
+
+Find the AppImage in `target/release/bundle/appimage/`.
 
 To make a macOS executable for Apple silicon and Intel, use this command:
 
@@ -325,7 +393,9 @@ npm --prefix ui run build
    git push origin v0.1.0
    ```
 
-The `Release` workflow builds both executables.
+The `Release` workflow builds the executables for Windows, macOS and Linux.
+To build them without a release, start the `Release` workflow by hand on GitHub (**Actions**, **Release**, **Run workflow**).
+A run by hand publishes nothing. The files stay as workflow artifacts.
 It then publishes them with `SHA256SUMS.txt` on the Releases page.
 The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
 

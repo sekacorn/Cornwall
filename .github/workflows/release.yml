@@ -2,10 +2,13 @@ name: Release
 
 # Builds the portable executables when a version tag (v0.1.0, ...) is pushed,
 # then publishes them with SHA-256 checksums on a GitHub release.
+# A manual run (workflow_dispatch) only builds: the files stay as workflow
+# artifacts for a test, and nothing is published.
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,19 +27,31 @@ jobs:
             os: windows-latest
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
+            script: build:portable
             binary: target/x86_64-pc-windows-msvc/release/Cornwall.exe
             asset: Cornwall-windows-x64.exe
           - name: macos-universal
             os: macos-latest
             target: universal-apple-darwin
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            script: build:portable
             binary: target/universal-apple-darwin/release/Cornwall
             asset: Cornwall-macos-universal.zip
+          # Built on the oldest supported Ubuntu, so that the AppImage and
+          # the binary also run on distributions with an older glibc.
+          - name: linux-x64
+            os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            script: build:appimage
+            binary: target/x86_64-unknown-linux-gnu/release/Cornwall
+            asset: Cornwall-linux-x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
 
       - name: Check that the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           app_version=$(node -p "require('./src-tauri/tauri.conf.json').version")
@@ -44,6 +59,14 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match version ${app_version} in tauri.conf.json."
             exit 1
           fi
+
+      - name: Install Linux packages for Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev \
+            patchelf file
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -67,9 +90,14 @@ jobs:
           npm ci --ignore-scripts
           npm --prefix ui ci
 
-      # --no-bundle: no installer, no .app bundle. One executable file.
+      # Windows and macOS: --no-bundle, so no installer and no .app bundle,
+      # only one executable file. Linux: an AppImage, which is also one file
+      # that runs without an install. The plain binary is built too.
+      # The AppImage tools run without FUSE on the build machine.
       - name: Build the portable executable
-        run: npm run build:portable -- --target ${{ matrix.target }}
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run ${{ matrix.script }} -- --target ${{ matrix.target }}
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -88,15 +116,28 @@ jobs:
           chmod +x dist/Cornwall
           (cd dist && zip -X "${{ matrix.asset }}" Cornwall && rm Cornwall)
 
+      # Two files: the AppImage (main download) and the plain binary, which
+      # needs the WebKitGTK 4.1 library of the system.
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir dist
+          cp "${{ matrix.binary }}" "dist/${{ matrix.asset }}"
+          appimage=$(ls target/${{ matrix.target }}/release/bundle/appimage/*.AppImage)
+          cp "$appimage" "dist/${{ matrix.asset }}.AppImage"
+          chmod +x dist/*
+          ls -l dist
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
-          path: dist/${{ matrix.asset }}
+          path: dist/
           if-no-files-found: error
 
   release:
     name: publish
     needs: build
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -109,7 +150,8 @@ jobs:
       - name: Make SHA-256 checksums
         working-directory: dist
         run: |
-          sha256sum Cornwall-windows-x64.exe Cornwall-macos-universal.zip > SHA256SUMS.txt
+          sha256sum Cornwall-windows-x64.exe Cornwall-macos-universal.zip \
+            Cornwall-linux-x64.AppImage Cornwall-linux-x64 > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish the GitHub release
@@ -122,4 +164,6 @@ jobs:
             --generate-notes \
             dist/Cornwall-windows-x64.exe \
             dist/Cornwall-macos-universal.zip \
+            dist/Cornwall-linux-x64.AppImage \
+            dist/Cornwall-linux-x64 \
             dist/SHA256SUMS.txt

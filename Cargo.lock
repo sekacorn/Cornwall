@@ -580,6 +580,7 @@ name = "cornwall"
 version = "0.1.0"
 dependencies = [
  "cornwall-core",
+ "libc",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",

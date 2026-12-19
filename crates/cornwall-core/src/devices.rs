@@ -1,6 +1,7 @@
 //! LAN device scan.
 //!
-//! A quick scan reads the ARP table of the OS (`arp -a`): the devices that
+//! A quick scan reads the ARP table of the OS (`arp -a`, or `/proc/net/arp`
+//! on Linux): the devices that
 //! this computer talked to recently. A deep scan first sends one small UDP
 //! datagram to port 9 ("discard") on every host of the local /24. To send
 //! it, the OS must find the MAC address of each host, so the ARP table
@@ -11,10 +12,12 @@
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
+#[cfg(not(target_os = "linux"))]
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::model::Device;
+#[cfg(not(target_os = "linux"))]
 use crate::oscmd;
 use crate::parsers::{parse_arp, ArpEntry};
 use crate::store::Store;
@@ -26,6 +29,7 @@ const SWEEP_WAIT: Duration = Duration::from_millis(1500);
 const ROUTE_PROBE: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 9);
 const DISCARD_PORT: u16 = 9;
 
+#[cfg(not(target_os = "linux"))]
 fn arp_path() -> PathBuf {
     #[cfg(windows)]
     {
@@ -40,6 +44,7 @@ fn arp_path() -> PathBuf {
 /// `arp` arguments. On macOS and Linux, `-n` stops `arp` from asking the
 /// DNS server for a host name of each device: that is slow, and it sends
 /// data the user did not ask for. Windows `arp -a` does no name lookups.
+#[cfg(not(target_os = "linux"))]
 fn arp_args() -> Vec<String> {
     if cfg!(windows) {
         vec!["-a".into()]
@@ -150,7 +155,19 @@ fn sweep(targets: &[Ipv4Addr]) -> Result<(), String> {
     Ok(())
 }
 
+/// Reads and parses the ARP table of the OS. Linux has it in
+/// `/proc/net/arp`, because many distributions do not install `arp` any
+/// more. The file has one IPv4 and one MAC token per line, like `arp -an`.
+#[cfg(target_os = "linux")]
+fn read_arp() -> Result<Vec<ArpEntry>, String> {
+    let text = std::fs::read_to_string("/proc/net/arp").map_err(|e| {
+        format!("Cornwall could not read the list of network devices (/proc/net/arp): {e}")
+    })?;
+    Ok(parse_arp(&text))
+}
+
 /// Reads and parses the ARP table of the OS.
+#[cfg(not(target_os = "linux"))]
 fn read_arp() -> Result<Vec<ArpEntry>, String> {
     let out = oscmd::run(&arp_path(), &arp_args())?;
     // `arp -a` with an empty table exits with an error on some systems, so
@@ -313,6 +330,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
     fn arp_never_does_name_lookups_off_windows() {
         let args = arp_args();
         if cfg!(windows) {

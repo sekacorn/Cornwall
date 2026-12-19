@@ -19,6 +19,7 @@ pub(crate) fn system32(exe: &str) -> PathBuf {
 
 /// Runs `program` with `args` and waits. Output is captured. The error text
 /// is safe to show to the user.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub(crate) fn run(program: &PathBuf, args: &[String]) -> Result<Output, String> {
     run_env(program, args, &[])
 }
