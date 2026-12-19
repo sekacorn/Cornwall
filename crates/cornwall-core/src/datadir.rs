@@ -4,6 +4,11 @@
 //! executable, so it moves with it (for example on a USB stick). When that
 //! folder cannot be written (a read-only drive, or `C:\Program Files`
 //! without admin rights), the data goes into the data folder of the OS.
+//!
+//! A copy that a package manager installed (Homebrew, winget) also uses the
+//! data folder of the OS. The package manager replaces or deletes the
+//! program folder when it upgrades or removes Cornwall, and the data must
+//! not go with it.
 
 use std::path::{Path, PathBuf};
 
@@ -56,7 +61,31 @@ pub fn exe_dir() -> Option<PathBuf> {
     } else {
         None
     };
-    program_dir(appimage, std::env::current_exe().ok())
+    let exe = std::env::current_exe().ok();
+    // A package manager starts Cornwall through a link; check the real path.
+    let real = exe.as_ref().and_then(|p| std::fs::canonicalize(p).ok());
+    if [exe.as_deref(), real.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(is_package_managed)
+    {
+        return None;
+    }
+    program_dir(appimage, exe)
+}
+
+/// `true` when `path` is in a folder that a package manager owns: the
+/// Homebrew `Cellar` (macOS and Linux), or the winget `Packages` and
+/// `Links` folders (Windows).
+pub fn is_package_managed(path: &Path) -> bool {
+    let parts: Vec<String> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    parts.iter().any(|p| p == "cellar")
+        || parts.windows(3).any(|w| {
+            w[0] == "microsoft" && w[1] == "winget" && (w[2] == "packages" || w[2] == "links")
+        })
 }
 
 /// The folder of `appimage` if it is an absolute path, else of `exe`.
@@ -119,6 +148,38 @@ mod tests {
             Some(mount)
         );
         assert_eq!(program_dir(None, None), None);
+    }
+
+    #[test]
+    fn package_manager_folders_are_recognized() {
+        let root = std::env::temp_dir();
+        let brew = root
+            .join("opt")
+            .join("homebrew")
+            .join("Cellar")
+            .join("cornwall");
+        assert!(is_package_managed(
+            &brew.join("0.2.0").join("bin").join("Cornwall")
+        ));
+        let winget = root
+            .join("AppData")
+            .join("Local")
+            .join("Microsoft")
+            .join("WinGet");
+        assert!(is_package_managed(
+            &winget
+                .join("Packages")
+                .join("Sekacorn.Cornwall_x")
+                .join("Cornwall.exe")
+        ));
+        assert!(is_package_managed(
+            &winget.join("Links").join("Cornwall.exe")
+        ));
+        assert!(!is_package_managed(
+            &root.join("Downloads").join("Cornwall.exe")
+        ));
+        assert!(!is_package_managed(&winget.join("Settings")));
+        assert!(!is_package_managed(&root.join("Cellars").join("Cornwall")));
     }
 
     #[test]

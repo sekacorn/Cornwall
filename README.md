@@ -293,6 +293,9 @@ If Cornwall cannot write to that folder, it uses the data folder of the operatin
 - macOS: `~/Library/Application Support/io.github.sekacorn.cornwall`
 - Linux: `~/.local/share/io.github.sekacorn.cornwall`
 
+If you installed Cornwall with Homebrew or winget, Cornwall always uses the data folder of the operating system.
+The package manager replaces the program folder when it updates Cornwall. Thus, the data does not go there.
+
 The data folder contains one SQLite database, `cornwall.db`.
 Cornwall keeps the traffic history for 90 days.
 
