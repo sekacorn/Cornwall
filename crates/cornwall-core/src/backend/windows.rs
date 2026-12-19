@@ -277,6 +277,45 @@ pub fn start() -> Box<dyn TrafficSource> {
     }
 }
 
+/// Starts this executable again with the "runas" verb, so Windows shows
+/// the UAC prompt. Returns an error if the user says no or the start fails.
+pub fn relaunch_as_admin() -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("Cornwall could not find its own program file: {e}"))?;
+    let file: Vec<u16> = exe.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: all strings are NUL-terminated UTF-16 and outlive the call;
+    // null window, parameters and directory are allowed.
+    let r = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // ShellExecuteW returns a value above 32 on success.
+    if r > 32 {
+        return Ok(());
+    }
+    // SAFETY: GetLastError has no preconditions.
+    let err = unsafe { GetLastError() };
+    const ERROR_CANCELLED: u32 = 1223;
+    if err == ERROR_CANCELLED {
+        Err("Cornwall did not restart, because the administrator prompt was cancelled.".into())
+    } else {
+        Err(format!(
+            "Cornwall could not restart as administrator (Windows error {err})."
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

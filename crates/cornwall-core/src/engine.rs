@@ -501,8 +501,8 @@ struct Shared {
 /// the sampler thread and writes the current minute to SQLite.
 pub struct Engine {
     shared: Arc<Shared>,
-    stop_tx: Option<mpsc::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    /// The stop channel and the sampler thread, until [`Engine::shutdown`].
+    sampler: Mutex<Option<(mpsc::Sender<()>, JoinHandle<()>)>>,
 }
 
 impl Engine {
@@ -549,8 +549,7 @@ impl Engine {
 
         Ok(Self {
             shared,
-            stop_tx: Some(stop_tx),
-            thread: Some(thread),
+            sampler: Mutex::new(Some((stop_tx, thread))),
         })
     }
 
@@ -773,14 +772,22 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// Stops the sampler and writes the current minute to SQLite. Call it
+    /// before the app exits; later calls do nothing. Dropping the engine
+    /// calls it too.
+    pub fn shutdown(&self) {
+        let taken = lock(&self.sampler).take();
+        if let Some((tx, thread)) = taken {
+            let _ = tx.send(());
+            let _ = thread.join();
+        }
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.shutdown();
     }
 }
 

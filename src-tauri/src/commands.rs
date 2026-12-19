@@ -1,0 +1,124 @@
+//! Tauri commands. Each one returns its error as a string for the UI.
+//!
+//! Slow commands (scans, netsh, database queries, the socket table) run on
+//! a blocking thread, so the UI thread and the async runtime never wait.
+
+use std::sync::Arc;
+
+use cornwall_core::engine::Engine;
+use cornwall_core::model::{
+    AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, Snapshot, UsageBucket,
+};
+use tauri::{AppHandle, State};
+
+/// The engine, or the reason it could not start. The app keeps running
+/// without an engine, so the UI can show the reason.
+pub struct AppState(pub Result<Arc<Engine>, String>);
+
+impl AppState {
+    fn engine(&self) -> Result<Arc<Engine>, String> {
+        self.0.clone()
+    }
+}
+
+/// Runs `f` with the engine on a blocking thread.
+async fn blocking<T, F>(state: State<'_, AppState>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&Engine) -> Result<T, String> + Send + 'static,
+{
+    let engine = state.engine()?;
+    tauri::async_runtime::spawn_blocking(move || f(&engine))
+        .await
+        .map_err(|e| format!("Cornwall stopped a background task: {e}"))?
+}
+
+/// Live speeds and the last 5 minutes. Fast: it copies the live data.
+#[tauri::command]
+pub fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
+    Ok(state.engine()?.snapshot())
+}
+
+#[tauri::command]
+pub async fn connections(state: State<'_, AppState>) -> Result<Vec<Connection>, String> {
+    blocking(state, |e| e.connections()).await
+}
+
+#[tauri::command]
+pub async fn scan_devices(state: State<'_, AppState>, deep: bool) -> Result<Vec<Device>, String> {
+    blocking(state, move |e| e.scan_devices(deep)).await
+}
+
+#[tauri::command]
+pub async fn known_devices(state: State<'_, AppState>) -> Result<Vec<Device>, String> {
+    blocking(state, |e| e.known_devices()).await
+}
+
+#[tauri::command]
+pub async fn rename_device(
+    state: State<'_, AppState>,
+    mac: String,
+    name: String,
+) -> Result<(), String> {
+    blocking(state, move |e| e.rename_device(&mac, &name)).await
+}
+
+#[tauri::command]
+pub async fn history(state: State<'_, AppState>, hours: u32) -> Result<Vec<UsageBucket>, String> {
+    blocking(state, move |e| e.history(hours)).await
+}
+
+#[tauri::command]
+pub async fn top_apps(state: State<'_, AppState>, hours: u32) -> Result<Vec<AppUsage>, String> {
+    blocking(state, move |e| e.top_apps(hours)).await
+}
+
+#[tauri::command]
+pub async fn plan_status(state: State<'_, AppState>) -> Result<DataPlanStatus, String> {
+    blocking(state, |e| e.plan_status()).await
+}
+
+#[tauri::command]
+pub async fn set_plan(
+    state: State<'_, AppState>,
+    plan: DataPlan,
+) -> Result<DataPlanStatus, String> {
+    blocking(state, move |e| e.set_plan(plan)).await
+}
+
+#[tauri::command]
+pub async fn block_app(
+    state: State<'_, AppState>,
+    path: String,
+    minutes: Option<u32>,
+) -> Result<BlockRule, String> {
+    blocking(state, move |e| e.block_app(&path, minutes)).await
+}
+
+#[tauri::command]
+pub async fn unblock_app(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    blocking(state, move |e| e.unblock_app(&path)).await
+}
+
+#[tauri::command]
+pub async fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockRule>, String> {
+    blocking(state, |e| e.list_blocks()).await
+}
+
+/// The folder where Cornwall keeps its data, or the reason it has none.
+#[tauri::command]
+pub fn data_dir(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.engine()?.data_dir().display().to_string())
+}
+
+/// Starts Cornwall again with admin rights (Windows shows the UAC prompt),
+/// then quits this copy. If the user says no, this copy keeps running.
+#[tauri::command]
+pub async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(cornwall_core::backend::relaunch_as_admin)
+        .await
+        .map_err(|e| format!("Cornwall stopped a background task: {e}"))??;
+    // `exit` runs the Exit event, which saves the current minute.
+    app.exit(0);
+    Ok(())
+}

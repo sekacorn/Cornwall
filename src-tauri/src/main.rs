@@ -1,9 +1,123 @@
 // Hide the console window in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-fn main() {
-    if let Err(e) = tauri::Builder::default().run(tauri::generate_context!()) {
-        eprintln!("Cornwall could not start: {e}");
-        std::process::exit(1);
+mod commands;
+
+use std::sync::Arc;
+
+use commands::AppState;
+use cornwall_core::datadir;
+use cornwall_core::engine::Engine;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{App, AppHandle, Manager, RunEvent, WindowEvent};
+
+const MAIN_WINDOW: &str = "main";
+
+/// Opens the data folder (next to the exe, else the OS data folder) and
+/// starts the engine. An error is kept for the UI; the app still opens.
+fn start_engine(app: &App) -> AppState {
+    let os_dir = app.path().app_data_dir().ok();
+    let engine = datadir::choose(datadir::exe_dir().as_deref(), os_dir)
+        .and_then(|dir| Engine::start(&dir))
+        .map(Arc::new);
+    if let Err(e) = &engine {
+        eprintln!("{e}");
     }
+    AppState(engine)
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// Tray icon with Show and Quit. A left click on the icon shows the window.
+fn build_tray(app: &App) -> tauri::Result<()> {
+    let show = MenuItemBuilder::with_id("show", "Show Cornwall").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    let menu = MenuBuilder::new(app).items(&[&show, &quit]).build()?;
+    let mut tray = TrayIconBuilder::with_id("main")
+        .tooltip("Cornwall")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .setup(|app| {
+            let state = start_engine(app);
+            app.manage(state);
+            // Without a tray, closing the window would hide Cornwall with no
+            // way back, so a tray error is reported but the app still runs.
+            if let Err(e) = build_tray(app) {
+                eprintln!("Cornwall could not add its tray icon: {e}");
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window hides it to the tray; Quit in the tray exits.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.app_handle().tray_by_id("main").is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::snapshot,
+            commands::connections,
+            commands::scan_devices,
+            commands::known_devices,
+            commands::rename_device,
+            commands::history,
+            commands::top_apps,
+            commands::plan_status,
+            commands::set_plan,
+            commands::block_app,
+            commands::unblock_app,
+            commands::list_blocks,
+            commands::data_dir,
+            commands::relaunch_as_admin,
+        ])
+        .build(tauri::generate_context!());
+
+    let app = match app {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("Cornwall could not start: {e}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            // Save the current minute before the process ends.
+            if let Ok(engine) = &handle.state::<AppState>().0 {
+                engine.shutdown();
+            }
+        }
+    });
 }

@@ -229,6 +229,20 @@ pub fn start() -> Box<dyn TrafficSource> {
     }
 }
 
+/// Starts this program again with admin rights. On Windows the user sees
+/// the UAC prompt. On success the caller must exit. Other OSes: an error,
+/// because Cornwall needs no admin rights there.
+pub fn relaunch_as_admin() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::relaunch_as_admin()
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Cornwall does not need administrator rights on this platform.".into())
+    }
+}
+
 /// `true` when the process runs as root.
 #[cfg(unix)]
 pub(crate) fn is_root() -> bool {

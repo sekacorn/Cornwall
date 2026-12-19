@@ -4,6 +4,7 @@
 //! `firewall` (Windows) and `oscmd` (paths of the system tools).
 
 pub mod backend;
+pub mod datadir;
 pub mod devices;
 pub mod engine;
 pub mod firewall;
