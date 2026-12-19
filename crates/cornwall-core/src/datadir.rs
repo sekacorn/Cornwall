@@ -44,10 +44,26 @@ pub fn choose(exe_dir: Option<&Path>, os_dir: Option<PathBuf>) -> Result<PathBuf
     }
 }
 
-/// The folder of the running executable.
+/// The folder of the program file that the user started. For a Linux
+/// AppImage this is the folder of the `.AppImage` file: the executable
+/// itself runs from a read-only mount in `/tmp`, and the AppImage runtime
+/// gives the path of the file in the `APPIMAGE` environment variable.
 pub fn exe_dir() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
+    let appimage = if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE")
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+    } else {
+        None
+    };
+    program_dir(appimage, std::env::current_exe().ok())
+}
+
+/// The folder of `appimage` if it is an absolute path, else of `exe`.
+pub fn program_dir(appimage: Option<PathBuf>, exe: Option<PathBuf>) -> Option<PathBuf> {
+    appimage
+        .filter(|p| p.is_absolute())
+        .or(exe)
         .and_then(|p| p.parent().map(Path::to_path_buf))
 }
 
@@ -83,6 +99,26 @@ mod tests {
         assert_eq!(choose(Some(&blocker), Some(os.clone())).unwrap(), os);
         let _ = std::fs::remove_file(&blocker);
         let _ = std::fs::remove_dir_all(&os);
+    }
+
+    #[test]
+    fn an_appimage_keeps_its_data_next_to_the_appimage_file() {
+        // Absolute on every OS, so the test runs on Windows CI too.
+        let root = std::env::temp_dir();
+        let mount = root.join(".mount_CornwaXYZ").join("usr").join("bin");
+        let exe = Some(mount.join("Cornwall"));
+        let apps = root.join("Apps");
+        assert_eq!(
+            program_dir(Some(apps.join("Cornwall.AppImage")), exe.clone()),
+            Some(apps)
+        );
+        // Without APPIMAGE, or with a relative value, the executable counts.
+        assert_eq!(program_dir(None, exe.clone()), Some(mount.clone()));
+        assert_eq!(
+            program_dir(Some(PathBuf::from("Cornwall.AppImage")), exe),
+            Some(mount)
+        );
+        assert_eq!(program_dir(None, None), None);
     }
 
     #[test]

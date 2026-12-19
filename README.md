@@ -208,6 +208,7 @@ Without a tray icon, Cornwall stops when you close its window.
   Cornwall then removes the block in the first minute after it starts again as administrator.
   To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
   Click **Remove limit** to remove a limit.
+- **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab. Add the IEEE list for the **Maker** column of the Devices tab.
 
 ### Upload limits
 
@@ -218,7 +219,6 @@ Windows cannot limit the download speed of an app without a driver, so Cornwall 
 Windows removes the limits when it restarts.
 Cornwall keeps the list of limits and turns them on again when it starts as administrator.
 If Cornwall does not run as administrator after a restart, the apps have no limits.
-- **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab.
 
 ### Host names and places
 
@@ -249,12 +249,11 @@ The first part of a MAC address tells who made the network adapter.
 The IEEE Registration Authority publishes the list of these prefixes.
 Cornwall does not include this list and does not download it.
 
-1. In a web browser, open the IEEE Registration Authority site (standards.ieee.org).
-2. Go to the **Public Listing** page.
-3. Download `oui.csv` (MA-L). This file has most makers.
-4. Optional: download `mam.csv` (MA-M) and `oui36.csv` (MA-S). These files have smaller makers.
-5. In Cornwall, open **Settings**.
-6. Under **Device makers**, click **Choose files…** and select the files. You can select more than one file.
+1. In a web browser, open the [IEEE Registration Authority](https://standards.ieee.org/products-programs/regauth/) page.
+2. Download `oui.csv` (MA-L). This file has most makers.
+3. Optional: download `mam.csv` (MA-M) and `oui36.csv` (MA-S). These files have smaller makers.
+4. In Cornwall, open **Settings**.
+5. Under **Device makers**, click **Choose files…** and select the files. You can select more than one file.
 
 Cornwall keeps only the prefixes and the names, in the file `vendors.tsv` in its data folder.
 You can then delete the downloaded files.

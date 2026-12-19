@@ -214,7 +214,7 @@ function DeviceMakers() {
             <span className="muted">
               The first part of a MAC address tells who made the network adapter. Cornwall does
               not download this list. Download oui.csv from the IEEE Registration Authority
-              (standards.ieee.org, Public Listing). You can also add mam.csv and oui36.csv for
+              (standards.ieee.org/products-programs/regauth). You can also add mam.csv and oui36.csv for
               smaller makers. Cornwall keeps only the prefixes and names in its data folder.
             </span>
             {status?.loaded ? (
