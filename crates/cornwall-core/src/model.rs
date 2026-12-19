@@ -174,6 +174,15 @@ pub struct AppUsage {
     pub tx_bytes: u64,
 }
 
+/// Total bytes in one time bucket of the history chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageBucket {
+    /// Start of the bucket.
+    pub ts: i64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
 /// One firewall block made by Cornwall.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockRule {
