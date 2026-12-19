@@ -1,4 +1,4 @@
-//! Runs the system tools that Cornwall uses (`arp`, `netsh`).
+//! Runs the system tools that Cornwall uses (`arp`, `netsh`, `powershell`).
 //!
 //! - The tool is started from its absolute path. A bare name would also be
 //!   looked for next to Cornwall.exe and in the current folder, so a file
@@ -20,8 +20,20 @@ pub(crate) fn system32(exe: &str) -> PathBuf {
 /// Runs `program` with `args` and waits. Output is captured. The error text
 /// is safe to show to the user.
 pub(crate) fn run(program: &PathBuf, args: &[String]) -> Result<Output, String> {
+    run_env(program, args, &[])
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+/// [`run`] with extra environment variables. Values given this way are
+/// data for the tool and are never parsed as part of a command line.
+pub(crate) fn run_env(
+    program: &PathBuf,
+    args: &[String],
+    env: &[(&str, &str)],
+) -> Result<Output, String> {
     let mut cmd = Command::new(program);
     cmd.args(args)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

@@ -49,7 +49,7 @@ export default function App() {
     { id: "plan", label: "Data Plan" },
   ];
   const showFirewall = caps.firewall || caps.platform === "windows";
-  if (showFirewall) tabs.push({ id: "firewall", label: "Firewall" });
+  if (showFirewall) tabs.push({ id: "firewall", label: "Block & Limit" });
   tabs.push({ id: "settings", label: "Settings" });
   const current = tab === "firewall" && !showFirewall ? "dashboard" : tab;
 

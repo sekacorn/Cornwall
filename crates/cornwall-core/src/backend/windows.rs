@@ -31,9 +31,10 @@ const SEND_IDS: [u16; 4] = [10, 26, 42, 58];
 const RECV_IDS: [u16; 4] = [11, 27, 43, 59];
 const START_TIMEOUT: Duration = Duration::from_secs(10);
 
-const NOTE_SHAPING: &str = "Speed limits per app are not available in this version.";
+const NOTE_SHAPING: &str = "Cornwall can limit the upload speed of an app. Windows cannot \
+     limit the download speed of an app without a driver, so Cornwall does not do that.";
 const NOTE_FIREWALL_NEEDS_ADMIN: &str =
-    "Blocking apps is off, because Windows Firewall rules need administrator rights.";
+    "Blocking apps and upload limits are off, because they need administrator rights.";
 const NOTE_ETW_NEEDS_ADMIN: &str = "Traffic per app is off, because Cornwall is not running as \
      administrator. Windows lets only administrators (and members of the \"Performance Log Users\" \
      group) read network events. Total speeds still work. Restart Cornwall as administrator to \
@@ -245,7 +246,7 @@ pub fn start() -> Box<dyn TrafficSource> {
         elevated,
         per_app_traffic: false,
         firewall: elevated,
-        shaping: false,
+        shaping: elevated,
         notes: Vec::new(),
         info: Vec::new(),
     };
@@ -371,10 +372,11 @@ mod tests {
         let src = start();
         let c = src.capabilities();
         assert_eq!(c.platform, "windows");
-        assert!(c.info.iter().any(|n| n.contains("Speed limits")));
+        assert!(c.info.iter().any(|n| n.contains("upload speed")));
+        assert_eq!(c.shaping, c.elevated);
         if !c.elevated {
             assert!(!c.firewall);
-            assert!(c.notes.iter().any(|n| n.contains("Blocking apps")));
+            assert!(c.notes.iter().any(|n| n.contains("upload limits are off")));
         }
         if !c.per_app_traffic {
             assert!(c.notes.iter().any(|n| n.contains("Traffic per app is off")));

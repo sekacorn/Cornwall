@@ -12,4 +12,5 @@ pub mod firewall;
 pub mod model;
 mod oscmd;
 pub mod parsers;
+pub mod shaping;
 pub mod store;

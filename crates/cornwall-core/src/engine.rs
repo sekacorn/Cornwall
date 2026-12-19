@@ -30,7 +30,7 @@ use crate::alerts::{is_placeholder_name, plan_level, Alert, AlertSettings, Alert
 use crate::backend::{self, delta, PidBytes, TrafficSource};
 use crate::model::{
     AppTraffic, AppUsage, BlockRule, Capabilities, Connection, DataPlan, DataPlanStatus, Device,
-    RatePoint, Snapshot, UsageBucket,
+    LimitList, RatePoint, Snapshot, SpeedLimit, UsageBucket,
 };
 use crate::store::{minute_start, Store};
 
@@ -517,6 +517,40 @@ struct Shared {
     firewall: Mutex<()>,
     alerter: Mutex<Alerter>,
     alert_settings: RwLock<AlertSettings>,
+    /// Held for every upload limit change (set, remove, turn on at start).
+    shaping: Mutex<()>,
+    /// Why the saved limits could not be turned on at start, if they could not.
+    shaping_error: RwLock<Option<String>>,
+}
+
+/// Turns the saved upload limits on again, on a background thread.
+/// Windows clears QoS policies when it restarts, so this runs at every
+/// start. Without the rights, or without saved limits, it does nothing.
+fn reapply_limits(shared: &Arc<Shared>) {
+    if !shared.source.capabilities().shaping {
+        return;
+    }
+    let worker = Arc::clone(shared);
+    let spawned = thread::Builder::new()
+        .name("cornwall-limits".into())
+        .spawn(move || {
+            let shared = worker;
+            let _sh = lock(&shared.shaping);
+            let limits = match lock(&shared.store).limits() {
+                Ok(l) if l.is_empty() => return,
+                Ok(l) => l,
+                Err(e) => {
+                    *write(&shared.shaping_error) = Some(e.to_string());
+                    return;
+                }
+            };
+            *write(&shared.shaping_error) = crate::shaping::reapply(&limits).err();
+        });
+    if let Err(e) = spawned {
+        *write(&shared.shaping_error) = Some(format!(
+            "Cornwall could not turn on the saved upload limits: {e}"
+        ));
+    }
 }
 
 /// Usage in the current data plan cycle. Locks the store, then the live data.
@@ -580,7 +614,10 @@ impl Engine {
             firewall: Mutex::new(()),
             alerter: Mutex::new(Alerter::new()),
             alert_settings: RwLock::new(alert_settings),
+            shaping: Mutex::new(()),
+            shaping_error: RwLock::new(None),
         });
+        reapply_limits(&shared);
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread_shared = Arc::clone(&shared);
@@ -831,6 +868,61 @@ impl Engine {
     /// All blocks that Cornwall made, oldest first.
     pub fn list_blocks(&self) -> Result<Vec<BlockRule>, String> {
         crate::firewall::list(&lock(&self.shared.store))
+    }
+
+    // ---- Upload limits ----
+
+    /// Limits the upload speed of the program at `path` to `up_bps` bits
+    /// per second. Runs PowerShell: call it on a background thread.
+    pub fn limit_app(&self, path: &str, up_bps: u64) -> Result<SpeedLimit, String> {
+        crate::shaping::validate_path(path)?;
+        crate::shaping::validate_rate(up_bps)?;
+        self.require_shaping()?;
+        let _sh = lock(&self.shared.shaping);
+        let limit = crate::shaping::limit(path, up_bps, unix_now())?;
+        if let Err(e) = lock(&self.shared.store).set_limit(&limit) {
+            // Without a saved entry, Cornwall would not remove the policy
+            // later, so take it away now.
+            let _ = crate::shaping::unlimit(path);
+            return Err(e.to_string());
+        }
+        Ok(limit)
+    }
+
+    /// Removes the upload limit of the program at `path`.
+    pub fn unlimit_app(&self, path: &str) -> Result<(), String> {
+        crate::shaping::validate_path(path)?;
+        self.require_shaping()?;
+        let _sh = lock(&self.shared.shaping);
+        crate::shaping::unlimit(path)?;
+        lock(&self.shared.store)
+            .remove_limit(path)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// The saved upload limits, and the start error, if any.
+    pub fn list_limits(&self) -> Result<LimitList, String> {
+        let limits = lock(&self.shared.store)
+            .limits()
+            .map_err(|e| e.to_string())?;
+        let error = read(&self.shared.shaping_error).clone();
+        Ok(LimitList { limits, error })
+    }
+
+    fn require_shaping(&self) -> Result<(), String> {
+        let caps = self.capabilities();
+        if caps.shaping {
+            return Ok(());
+        }
+        Err(if caps.platform == "windows" {
+            "Upload limits need administrator rights. Restart Cornwall as administrator."
+                .to_string()
+        } else {
+            "Speed limits are not supported on this platform. Cornwall can limit the upload \
+             speed of apps only on Windows."
+                .to_string()
+        })
     }
 
     fn require_firewall(&self) -> Result<(), String> {

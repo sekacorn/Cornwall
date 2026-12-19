@@ -196,6 +196,24 @@ pub struct UsageBucket {
     pub tx_bytes: u64,
 }
 
+/// One upload speed limit made by Cornwall (a Windows QoS policy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeedLimit {
+    /// Full path of the limited executable.
+    pub path: String,
+    /// Upload limit in bits per second.
+    pub up_bps: u64,
+    pub created: i64,
+}
+
+/// The saved limits, and the error of the last attempt to turn them on
+/// at start (for example, after Windows restarted).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitList {
+    pub limits: Vec<SpeedLimit>,
+    pub error: Option<String>,
+}
+
 /// One firewall block made by Cornwall.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockRule {

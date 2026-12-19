@@ -85,6 +85,19 @@ export interface AppUsage {
   tx_bytes: number;
 }
 
+export interface SpeedLimit {
+  path: string;
+  /** Upload limit in bits per second. */
+  up_bps: number;
+  created: number;
+}
+
+export interface LimitList {
+  limits: SpeedLimit[];
+  /** Why the saved limits could not be turned on at start. */
+  error: string | null;
+}
+
 export interface AlertSettings {
   new_device: boolean;
   new_app: boolean;
@@ -119,6 +132,9 @@ export const api = {
     call<BlockRule>("block_app", { path, minutes }),
   unblockApp: (path: string) => call<void>("unblock_app", { path }),
   listBlocks: () => call<BlockRule[]>("list_blocks"),
+  limitApp: (path: string, upBps: number) => call<SpeedLimit>("limit_app", { path, upBps }),
+  unlimitApp: (path: string) => call<void>("unlimit_app", { path }),
+  listLimits: () => call<LimitList>("list_limits"),
   relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
   ownExe: () => call<string | null>("own_exe"),
   alertSettings: () => call<AlertSettings>("alert_settings"),

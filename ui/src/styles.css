@@ -137,3 +137,4 @@ td.path { word-break: break-all; }
 .setting { display: flex; gap: 12px; align-items: flex-start; background: var(--panel); border-radius: 8px; padding: 12px 14px; cursor: pointer; }
 .setting input { margin-top: 3px; width: 16px; height: 16px; }
 .setting > span { display: flex; flex-direction: column; gap: 4px; }
+.sep { width: 1px; align-self: stretch; background: var(--border, #333); }

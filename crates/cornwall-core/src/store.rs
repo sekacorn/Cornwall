@@ -12,7 +12,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::alerts::{AlertSettings, PlanLevel};
-use crate::model::{AppUsage, BlockRule, DataPlan, Device, UsageBucket};
+use crate::model::{AppUsage, BlockRule, DataPlan, Device, SpeedLimit, UsageBucket};
 use crate::parsers::{is_randomized_mac, normalize_mac};
 
 const SCHEMA_VERSION: i32 = 1;
@@ -48,6 +48,11 @@ CREATE TABLE IF NOT EXISTS known_apps (
     name       TEXT PRIMARY KEY,
     first_seen INTEGER NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS limits (
+    path    TEXT PRIMARY KEY,
+    up_bps  INTEGER NOT NULL,
+    created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS blocks (
     path    TEXT PRIMARY KEY,
     created INTEGER NOT NULL,
@@ -423,6 +428,47 @@ impl Store {
             > 0)
     }
 
+    /// Saves an upload limit. Like blocks, letter case does not matter:
+    /// a limit for `C:\App\a.exe` replaces one for `c:\app\A.EXE`.
+    pub fn set_limit(&mut self, limit: &SpeedLimit) -> Result<()> {
+        let t = self.conn.transaction()?;
+        t.execute(
+            "DELETE FROM limits WHERE path = ?1 COLLATE NOCASE AND path <> ?1",
+            [&limit.path],
+        )?;
+        t.execute(
+            "INSERT INTO limits (path, up_bps, created) VALUES (?1, ?2, ?3)
+             ON CONFLICT(path) DO UPDATE SET up_bps = excluded.up_bps, created = excluded.created",
+            params![limit.path, to_db(limit.up_bps), limit.created],
+        )?;
+        t.commit()?;
+        Ok(())
+    }
+
+    /// Removes a limit, whatever the letter case of `path`. Returns `true`
+    /// if it existed.
+    pub fn remove_limit(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM limits WHERE path = ?1 COLLATE NOCASE", [path])?
+            > 0)
+    }
+
+    /// All upload limits, oldest first.
+    pub fn limits(&self) -> Result<Vec<SpeedLimit>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path, up_bps, created FROM limits ORDER BY created, path")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(SpeedLimit {
+                path: r.get(0)?,
+                up_bps: from_db(r.get(1)?),
+                created: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Runs raw SQL. Tests use it to make writes fail on purpose.
     #[cfg(test)]
     pub(crate) fn exec_for_test(&self, sql: &str) {
@@ -652,6 +698,25 @@ mod tests {
         assert!(known.contains("old.exe") && known.contains("new.exe"));
         assert_eq!(known.len(), 2);
         assert_eq!(s.device_count().unwrap(), 0);
+    }
+
+    #[test]
+    fn limits_replace_by_path_and_ignore_letter_case() {
+        let mut s = mem();
+        let l = |path: &str, up_bps, created| SpeedLimit {
+            path: path.into(),
+            up_bps,
+            created,
+        };
+        s.set_limit(&l(r"C:\App\a.exe", 1_000_000, T0)).unwrap();
+        s.set_limit(&l(r"c:\app\A.EXE", 5_000_000, T0 + 1)).unwrap();
+        s.set_limit(&l(r"D:\b.exe", 64_000, T0 + 2)).unwrap();
+        let all = s.limits().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], l(r"c:\app\A.EXE", 5_000_000, T0 + 1));
+        assert!(s.remove_limit(r"C:\APP\A.exe").unwrap());
+        assert!(!s.remove_limit(r"C:\APP\A.exe").unwrap());
+        assert_eq!(s.limits().unwrap().len(), 1);
     }
 
     #[test]

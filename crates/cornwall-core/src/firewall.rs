@@ -42,9 +42,17 @@ impl Dir {
 /// Rules: an absolute Windows path (`C:\...` or `\\server\...`) to a file
 /// that ends in `.exe`, with no `"` and no control characters.
 pub fn validate_path(path: &str) -> Result<(), String> {
-    let bad = |why: &str| Err(format!("Cornwall cannot block \"{path}\": {why}"));
+    validate_program(path, "block")
+}
+
+/// [`validate_path`] for any action: `verb` goes into the error text
+/// ("Cornwall cannot <verb> ...").
+pub(crate) fn validate_program(path: &str, verb: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("Cornwall cannot {verb} \"{path}\": {why}"));
     if path.trim().is_empty() {
-        return Err("Cornwall cannot block an app without a program path.".into());
+        return Err(format!(
+            "Cornwall cannot {verb} an app without a program path."
+        ));
     }
     if path.contains('"') {
         return bad("the path contains a quotation mark (\").");
@@ -62,7 +70,7 @@ pub fn validate_path(path: &str) -> Result<(), String> {
         return bad("the path must be a full path, for example C:\\Program Files\\App\\app.exe.");
     }
     if !path.to_ascii_lowercase().ends_with(".exe") {
-        return bad("only programs (.exe files) can be blocked.");
+        return bad("the path must end in .exe.");
     }
     Ok(())
 }

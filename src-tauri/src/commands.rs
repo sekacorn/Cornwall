@@ -8,7 +8,8 @@ use std::sync::Arc;
 use cornwall_core::alerts::AlertSettings;
 use cornwall_core::engine::Engine;
 use cornwall_core::model::{
-    AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, Snapshot, UsageBucket,
+    AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, LimitList, Snapshot,
+    SpeedLimit, UsageBucket,
 };
 use tauri::{AppHandle, State};
 
@@ -104,6 +105,25 @@ pub async fn unblock_app(state: State<'_, AppState>, path: String) -> Result<(),
 #[tauri::command]
 pub async fn list_blocks(state: State<'_, AppState>) -> Result<Vec<BlockRule>, String> {
     blocking(state, |e| e.list_blocks()).await
+}
+
+#[tauri::command]
+pub async fn limit_app(
+    state: State<'_, AppState>,
+    path: String,
+    up_bps: u64,
+) -> Result<SpeedLimit, String> {
+    blocking(state, move |e| e.limit_app(&path, up_bps)).await
+}
+
+#[tauri::command]
+pub async fn unlimit_app(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    blocking(state, move |e| e.unlimit_app(&path)).await
+}
+
+#[tauri::command]
+pub async fn list_limits(state: State<'_, AppState>) -> Result<LimitList, String> {
+    blocking(state, |e| e.list_limits()).await
 }
 
 #[tauri::command]

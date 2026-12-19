@@ -12,7 +12,7 @@ Cornwall shows:
 - Your data use in the current month, compared to your data cap.
 - Alerts for a new device, a new app and your data cap.
 
-On Windows, Cornwall can also block the network traffic of an app.
+On Windows, Cornwall can also block the network traffic of an app and limit the upload speed of an app.
 
 Cornwall does not send your data to the internet.
 The LAN scan is the only time that Cornwall sends data on its own.
@@ -29,7 +29,8 @@ The LAN scan starts only when you click a scan button.
 | Data plan and data cap warning | Yes | Yes |
 | Alerts (new device, new app, data plan) | Yes | Yes |
 | Block an app | Yes, as administrator | No |
-| Speed limit per app | No | No |
+| Upload speed limit per app | Yes, as administrator | No |
+| Download speed limit per app | No | No |
 | Tray icon (menu bar on macOS) | Yes | Yes |
 
 On macOS, Cornwall only monitors.
@@ -111,8 +112,20 @@ It keeps its data next to itself, the same as on Windows.
   Scan only networks that you own or that you have permission to scan.
 - **Data Plan**: enter your data cap in GB, the day when your cycle starts and the warning level.
   The bar becomes amber at the warning level and red at 100 %.
-- **Firewall** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
+- **Block & Limit** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
   Click **Unblock** to remove a block.
+  To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
+  Click **Remove limit** to remove a limit.
+
+### Upload limits
+
+Cornwall uses the QoS policies of Windows to limit the upload speed of an app.
+It does not use a driver.
+Windows cannot limit the download speed of an app without a driver, so Cornwall does not do that.
+
+Windows removes the limits when it restarts.
+Cornwall keeps the list of limits and turns them on again when it starts as administrator.
+If Cornwall does not run as administrator after a restart, the apps have no limits.
 - **Settings**: turn each alert on or off.
 
 ### Alerts
@@ -150,8 +163,9 @@ Cornwall keeps the traffic history for 90 days.
 
 ## Delete all data
 
-1. On Windows, unblock all apps first. Open the **Firewall** tab and click **Unblock** for each app.
+1. On Windows, unblock all apps first. Open the **Block & Limit** tab and click **Unblock** for each app.
    If you do not do this step, the firewall rules stay after you delete the data.
+   Also click **Remove limit** for each app, or restart Windows. A restart removes all upload limits.
 2. Stop Cornwall: right-click the tray icon and click **Quit**.
 3. Delete the folder `cornwall-data` next to the executable.
 4. Delete the operating system data folder if it exists (see the list above).

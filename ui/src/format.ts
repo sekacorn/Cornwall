@@ -25,6 +25,11 @@ export function formatSpeed(bytesPerSec: number): string {
   return scale(bytesPerSec * 8, BIT_UNITS);
 }
 
+/** A rate that is already in bits per second, for example an upload limit. */
+export function formatBits(bitsPerSec: number): string {
+  return scale(bitsPerSec, BIT_UNITS);
+}
+
 /**
  * A long path shortened in the middle, so the program name stays visible:
  * "C:\\Program Files\\…\\app\\codex.exe". Short paths are unchanged.

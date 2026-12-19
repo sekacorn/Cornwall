@@ -1,6 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, errorText, type AppTraffic, type BlockRule, type Capabilities } from "../api";
-import { formatRemaining, formatSpeed, formatTime, shortPath } from "../format";
+import {
+  api,
+  errorText,
+  type AppTraffic,
+  type BlockRule,
+  type Capabilities,
+  type SpeedLimit,
+} from "../api";
+import { formatBits, formatRemaining, formatSpeed, formatTime, shortPath } from "../format";
 import { usePoll } from "../hooks";
 
 const DURATIONS: { label: string; minutes: number | null }[] = [
@@ -9,17 +16,21 @@ const DURATIONS: { label: string; minutes: number | null }[] = [
   { label: "1 h", minutes: 60 },
 ];
 
+/** Upload limits offered, in bits per second. */
+const RATES = [256_000, 512_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000, 50_000_000];
+
 /** One row per program path, with the summed live speed of its processes. */
 function programs(apps: AppTraffic[], ownExe: string | null) {
   const own = ownExe?.toLowerCase();
-  const byPath = new Map<string, { path: string; name: string; bps: number }>();
+  const byPath = new Map<string, { path: string; name: string; bps: number; up: number }>();
   for (const a of apps) {
     if (!a.exe) continue;
     const k = a.exe.toLowerCase();
     // Cornwall cannot block itself, so it is not offered.
     if (k === own) continue;
-    const p = byPath.get(k) ?? { path: a.exe, name: a.name, bps: 0 };
+    const p = byPath.get(k) ?? { path: a.exe, name: a.name, bps: 0, up: 0 };
     p.bps += a.rx_bps + a.tx_bps;
+    p.up += a.tx_bps;
     byPath.set(k, p);
   }
   // Sorted by name, not speed: rows must not move under the mouse.
@@ -40,6 +51,9 @@ export function Firewall({
   active: boolean;
 }) {
   const [blocks, setBlocks] = useState<BlockRule[]>([]);
+  const [limits, setLimits] = useState<SpeedLimit[]>([]);
+  const [limitError, setLimitError] = useState<string | null>(null);
+  const [rate, setRate] = useState(1_000_000);
   const [minutes, setMinutes] = useState<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -49,10 +63,14 @@ export function Firewall({
   }, []);
   const list = useMemo(() => programs(apps, ownExe), [apps, ownExe]);
   const blocked = new Set(blocks.map((b) => b.path.toLowerCase()));
+  const limitOf = new Map(limits.map((l) => [l.path.toLowerCase(), l.up_bps]));
 
   const load = async () => {
     try {
-      setBlocks(await api.listBlocks());
+      const [b, l] = await Promise.all([api.listBlocks(), api.listLimits()]);
+      setBlocks(b);
+      setLimits(l.limits);
+      setLimitError(l.error);
     } catch (e) {
       setError(errorText(e));
     }
@@ -118,7 +136,49 @@ export function Firewall({
         </table>
       )}
 
-      <h2>Block an app</h2>
+      <h2>Upload limits</h2>
+      {limitError && <p className="error">{limitError}</p>}
+      {limits.length > 0 && !caps.shaping && (
+        <p className="muted">
+          Windows removes the limits when it restarts. Cornwall turns them on again when it
+          starts as administrator.
+        </p>
+      )}
+      {limits.length === 0 ? (
+        <p className="muted">No app has an upload limit.</p>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th>Program</th>
+              <th>Limited since</th>
+              <th className="num">Upload limit</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {limits.map((l) => (
+              <tr key={l.path}>
+                <td className="mono path" title={l.path}>
+                  {shortPath(l.path)}
+                </td>
+                <td>{formatTime(l.created)}</td>
+                <td className="num">{formatBits(l.up_bps)}</td>
+                <td className="num">
+                  <button
+                    disabled={!caps.shaping || busy !== null}
+                    onClick={() => void run(l.path, () => api.unlimitApp(l.path))}
+                  >
+                    {busy === l.path ? "Working…" : "Remove limit"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h2>Block or limit an app</h2>
       <div className="toolbar">
         <span>Block for:</span>
         {DURATIONS.map((d) => (
@@ -132,7 +192,21 @@ export function Firewall({
             {d.label}
           </label>
         ))}
+        <span className="sep" />
+        <label>
+          Upload limit:{" "}
+          <select value={rate} onChange={(e) => setRate(Number(e.target.value))}>
+            {RATES.map((r) => (
+              <option key={r} value={r}>
+                {formatBits(r)}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
+      <p className="muted">
+        Windows can limit only the upload speed of an app. It cannot limit the download speed.
+      </p>
       {!caps.per_app_traffic ? (
         <p className="muted">
           The list of apps needs traffic per app, which is off. See the note above.
@@ -149,6 +223,8 @@ export function Firewall({
               <th>App</th>
               <th>Program</th>
               <th className="num">Speed now</th>
+              <th className="num">Upload now</th>
+              <th />
               <th />
             </tr>
           </thead>
@@ -160,6 +236,21 @@ export function Firewall({
                   {shortPath(p.path)}
                 </td>
                 <td className="num">{formatSpeed(p.bps)}</td>
+                <td className="num">{formatSpeed(p.up)}</td>
+                <td className="num">
+                  {limitOf.has(p.path.toLowerCase()) ? (
+                    <span className="muted">
+                      Limited to {formatBits(limitOf.get(p.path.toLowerCase()) ?? 0)}
+                    </span>
+                  ) : (
+                    <button
+                      disabled={!caps.shaping || busy !== null}
+                      onClick={() => void run(p.path, () => api.limitApp(p.path, rate))}
+                    >
+                      {busy === p.path ? "Working…" : "Limit upload"}
+                    </button>
+                  )}
+                </td>
                 <td className="num">
                   {blocked.has(p.path.toLowerCase()) ? (
                     <span className="muted">Blocked</span>
