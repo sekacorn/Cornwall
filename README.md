@@ -67,6 +67,19 @@ Thus, a portable app cannot block apps on macOS.
 
 You can put Cornwall in any folder, for example on a USB stick.
 
+### Install with Homebrew (macOS and Linux)
+
+You can also install Cornwall with [Homebrew](https://brew.sh):
+
+```
+brew install sekacorn/tap/cornwall
+```
+
+Then start Cornwall with the command `Cornwall`.
+Homebrew downloads the file without the quarantine mark, so you do not need the `xattr` step on macOS.
+To update Cornwall, run `brew upgrade cornwall`.
+On Linux, Homebrew installs the plain binary. It needs the WebKitGTK 4.1 library of your system (see [First run on Linux](#first-run-on-linux)).
+
 ## First run on Windows
 
 1. Double-click `Cornwall-windows-x64.exe`.
