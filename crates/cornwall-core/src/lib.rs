@@ -9,6 +9,7 @@ pub mod datadir;
 pub mod devices;
 pub mod engine;
 pub mod firewall;
+pub mod lookup;
 pub mod model;
 mod oscmd;
 pub mod parsers;

@@ -279,6 +279,61 @@ pub fn start() -> Box<dyn TrafficSource> {
     }
 }
 
+/// Reverse DNS with a PTR query to the DNS server only (no NetBIOS, no
+/// multicast DNS).
+pub fn reverse_dns(ip: std::net::IpAddr) -> Option<String> {
+    use windows_sys::Win32::NetworkManagement::Dns::{
+        DnsFree, DnsFreeRecordList, DnsQuery_W, DNS_QUERY_NO_MULTICAST, DNS_QUERY_NO_NETBT,
+        DNS_RECORDW, DNS_TYPE_PTR,
+    };
+    let name: Vec<u16> = crate::lookup::ptr_name(ip)
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let mut first: *mut DNS_RECORDW = std::ptr::null_mut();
+    // SAFETY: `name` is a NUL-terminated UTF-16 string that lives across
+    // the call. DnsQuery_W writes a record list (of DNS_RECORDW, because it
+    // is the wide version) to `first`, or leaves it null.
+    let status = unsafe {
+        DnsQuery_W(
+            name.as_ptr(),
+            DNS_TYPE_PTR,
+            DNS_QUERY_NO_NETBT | DNS_QUERY_NO_MULTICAST,
+            std::ptr::null_mut(),
+            (&mut first as *mut *mut DNS_RECORDW).cast(),
+            std::ptr::null_mut(),
+        )
+    };
+    if status != 0 || first.is_null() {
+        return None;
+    }
+    let mut found = None;
+    let mut rec = first;
+    while !rec.is_null() {
+        // SAFETY: `rec` is a node of the list from DnsQuery_W, which stays
+        // valid until DnsFree below.
+        let r = unsafe { &*rec };
+        if r.wType == DNS_TYPE_PTR {
+            // SAFETY: for a PTR record the PTR member of the union is set.
+            let host = unsafe { r.Data.PTR.pNameHost };
+            if !host.is_null() {
+                // SAFETY: pNameHost is a NUL-terminated UTF-16 string that
+                // stays valid until DnsFree.
+                let text = unsafe {
+                    let len = (0..).take_while(|&i| *host.add(i) != 0).count();
+                    String::from_utf16_lossy(std::slice::from_raw_parts(host, len))
+                };
+                found = crate::lookup::clean_name(&text);
+                break;
+            }
+        }
+        rec = r.pNext;
+    }
+    // SAFETY: frees the list from DnsQuery_W once; no reference to it remains.
+    unsafe { DnsFree(first.cast(), DnsFreeRecordList) };
+    found
+}
+
 /// Starts this executable again with the "runas" verb, so Windows shows
 /// the UAC prompt. Returns an error if the user says no or the start fails.
 pub fn relaunch_as_admin() -> Result<(), String> {

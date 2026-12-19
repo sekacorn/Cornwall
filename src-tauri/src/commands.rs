@@ -7,11 +7,13 @@ use std::sync::Arc;
 
 use cornwall_core::alerts::AlertSettings;
 use cornwall_core::engine::Engine;
+use cornwall_core::lookup::{GeoIpStatus, LookupSettings};
 use cornwall_core::model::{
     AppUsage, BlockRule, Connection, DataPlan, DataPlanStatus, Device, LimitList, Snapshot,
     SpeedLimit, UsageBucket,
 };
 use tauri::{AppHandle, State};
+use tauri_plugin_dialog::DialogExt;
 
 /// The engine, or the reason it could not start. The app keeps running
 /// without an engine, so the UI can show the reason.
@@ -124,6 +126,56 @@ pub async fn unlimit_app(state: State<'_, AppState>, path: String) -> Result<(),
 #[tauri::command]
 pub async fn list_limits(state: State<'_, AppState>) -> Result<LimitList, String> {
     blocking(state, |e| e.list_limits()).await
+}
+
+#[tauri::command]
+pub fn lookup_settings(state: State<'_, AppState>) -> Result<LookupSettings, String> {
+    Ok(state.engine()?.lookup_settings())
+}
+
+#[tauri::command]
+pub async fn set_lookup_settings(
+    state: State<'_, AppState>,
+    settings: LookupSettings,
+) -> Result<(), String> {
+    blocking(state, move |e| e.set_lookup_settings(settings)).await
+}
+
+#[tauri::command]
+pub fn geoip_status(state: State<'_, AppState>) -> Result<GeoIpStatus, String> {
+    Ok(state.engine()?.geoip_status())
+}
+
+/// Shows a file dialog for a `.mmdb` file and imports it. `Ok(None)` if
+/// the user closed the dialog without a file.
+#[tauri::command]
+pub async fn choose_geoip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<GeoIpStatus>, String> {
+    let engine = state.engine()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_title("Choose a GeoIP database (.mmdb)")
+            .add_filter("MaxMind DB", &["mmdb"])
+            .blocking_pick_file();
+        let Some(file) = picked else {
+            return Ok(None);
+        };
+        let path = file
+            .into_path()
+            .map_err(|e| format!("Cornwall could not use the chosen file: {e}"))?;
+        engine.import_geoip(&path).map(Some)
+    })
+    .await
+    .map_err(|e| format!("Cornwall stopped a background task: {e}"))?
+}
+
+#[tauri::command]
+pub async fn remove_geoip(state: State<'_, AppState>) -> Result<(), String> {
+    blocking(state, |e| e.remove_geoip()).await
 }
 
 #[tauri::command]

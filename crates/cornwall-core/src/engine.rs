@@ -18,6 +18,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,6 +29,7 @@ use sysinfo::{Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, Upda
 
 use crate::alerts::{is_placeholder_name, plan_level, Alert, AlertSettings, Alerter};
 use crate::backend::{self, delta, PidBytes, TrafficSource};
+use crate::lookup::{GeoDb, GeoIpStatus, LookupSettings, NameCache};
 use crate::model::{
     AppTraffic, AppUsage, BlockRule, Capabilities, Connection, DataPlan, DataPlanStatus, Device,
     LimitList, RatePoint, Snapshot, SpeedLimit, UsageBucket,
@@ -50,6 +52,10 @@ const DEVICE_CHECK_EVERY_TICKS: u64 = 5 * 60;
 /// On a fresh database, apps are learned without alerts for this long, so
 /// the first start does not alert for every app.
 const LEARN_APPS_SECS: i64 = 10 * 60;
+/// The GeoIP file in the data folder.
+const GEOIP_FILE: &str = "geoip.mmdb";
+/// Threads for reverse DNS. A lookup can wait seconds for the DNS server.
+const RESOLVERS: usize = 4;
 /// Longest history query, in hours (the retention time).
 const MAX_HISTORY_HOURS: u32 = 90 * 24;
 
@@ -521,6 +527,55 @@ struct Shared {
     shaping: Mutex<()>,
     /// Why the saved limits could not be turned on at start, if they could not.
     shaping_error: RwLock<Option<String>>,
+    lookup_settings: RwLock<LookupSettings>,
+    names: Mutex<NameCache>,
+    geoip: RwLock<Option<GeoDb>>,
+    /// Why the GeoIP file in the data folder could not be read.
+    geoip_error: RwLock<Option<String>>,
+    /// Set at shutdown. The resolver threads end when they see it.
+    stopping: AtomicBool,
+}
+
+/// Starts the reverse DNS threads. They do nothing while the setting is
+/// off, and end at shutdown. A thread in a slow lookup ends after it.
+fn start_resolvers(shared: &Arc<Shared>) {
+    for i in 0..RESOLVERS {
+        let worker = Arc::clone(shared);
+        let spawned = thread::Builder::new()
+            .name(format!("cornwall-dns-{i}"))
+            .spawn(move || {
+                let shared = worker;
+                while !shared.stopping.load(Ordering::Relaxed) {
+                    let next = if read(&shared.lookup_settings).reverse_dns {
+                        lock(&shared.names).next_lookup()
+                    } else {
+                        None
+                    };
+                    let Some(ip) = next else {
+                        thread::sleep(Duration::from_millis(300));
+                        continue;
+                    };
+                    let name = crate::lookup::reverse_dns(ip);
+                    lock(&shared.names).put(ip, name, unix_now());
+                }
+            });
+        if spawned.is_err() {
+            // Names are optional. Without threads, connections show none.
+            break;
+        }
+    }
+}
+
+/// Opens the GeoIP file in the data folder, if there is one.
+fn load_geoip(data_dir: &Path) -> (Option<GeoDb>, Option<String>) {
+    let path = data_dir.join(GEOIP_FILE);
+    if !path.exists() {
+        return (None, None);
+    }
+    match GeoDb::open(&path) {
+        Ok(db) => (Some(db), None),
+        Err(e) => (None, Some(e)),
+    }
 }
 
 /// Turns the saved upload limits on again, on a background thread.
@@ -596,6 +651,8 @@ impl Engine {
         let now = unix_now();
         // A damaged or unreadable setting falls back to all alerts on.
         let alert_settings = store.alert_settings().unwrap_or_default();
+        let lookup_settings = store.lookup_settings().unwrap_or_default();
+        let (geoip, geoip_error) = load_geoip(data_dir);
         let shared = Arc::new(Shared {
             data_dir: data_dir.to_path_buf(),
             store: Mutex::new(store),
@@ -616,8 +673,14 @@ impl Engine {
             alert_settings: RwLock::new(alert_settings),
             shaping: Mutex::new(()),
             shaping_error: RwLock::new(None),
+            lookup_settings: RwLock::new(lookup_settings),
+            names: Mutex::new(NameCache::new()),
+            geoip: RwLock::new(geoip),
+            geoip_error: RwLock::new(geoip_error),
+            stopping: AtomicBool::new(false),
         });
         reapply_limits(&shared);
+        start_resolvers(&shared);
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread_shared = Arc::clone(&shared);
@@ -689,6 +752,8 @@ impl Engine {
                             state: Some(format!("{:?}", t.state)),
                             pid,
                             process,
+                            remote_name: None,
+                            remote_place: None,
                         }
                     }
                     ProtocolSocketInfo::Udp(u) => Connection {
@@ -700,6 +765,8 @@ impl Engine {
                         state: None,
                         pid,
                         process,
+                        remote_name: None,
+                        remote_place: None,
                     },
                 }
             })
@@ -710,7 +777,101 @@ impl Engine {
                 .then(a.protocol.cmp(&b.protocol))
                 .then(a.local_port.cmp(&b.local_port))
         });
+        drop(procs);
+        self.add_names_and_places(&mut out);
         Ok(out)
+    }
+
+    /// Adds the host name and the place of each remote address, as far as
+    /// the user turned them on. Names that are not known yet are queued and
+    /// come with a later call.
+    fn add_names_and_places(&self, conns: &mut [Connection]) {
+        let dns = read(&self.shared.lookup_settings).reverse_dns;
+        let geoip = read(&self.shared.geoip);
+        if !dns && geoip.is_none() {
+            return;
+        }
+        let now = unix_now();
+        let mut names = dns.then(|| lock(&self.shared.names));
+        let mut places: HashMap<std::net::IpAddr, Option<String>> = HashMap::new();
+        for c in conns.iter_mut() {
+            let Some(ip) = c
+                .remote_addr
+                .as_deref()
+                .and_then(|a| a.parse::<std::net::IpAddr>().ok())
+                .map(crate::lookup::canonical)
+            else {
+                continue;
+            };
+            if let Some(n) = names.as_mut() {
+                c.remote_name = n.name(ip, now);
+            }
+            if let Some(db) = geoip.as_ref() {
+                c.remote_place = places.entry(ip).or_insert_with(|| db.place(ip)).clone();
+            }
+        }
+    }
+
+    // ---- Names and places ----
+
+    pub fn lookup_settings(&self) -> LookupSettings {
+        *read(&self.shared.lookup_settings)
+    }
+
+    /// Saves the lookup choices. Turning reverse DNS off stops the lookups
+    /// that wait.
+    pub fn set_lookup_settings(&self, settings: LookupSettings) -> Result<(), String> {
+        lock(&self.shared.store)
+            .set_lookup_settings(&settings)
+            .map_err(|e| e.to_string())?;
+        *write(&self.shared.lookup_settings) = settings;
+        if !settings.reverse_dns {
+            lock(&self.shared.names).clear_queue();
+        }
+        Ok(())
+    }
+
+    pub fn geoip_status(&self) -> GeoIpStatus {
+        match read(&self.shared.geoip).as_ref() {
+            Some(db) => db.status(),
+            None => GeoIpStatus {
+                error: read(&self.shared.geoip_error).clone(),
+                ..GeoIpStatus::default()
+            },
+        }
+    }
+
+    /// Checks the `.mmdb` file at `src`, copies it into the data folder and
+    /// uses it. The copy moves with the data folder, for example on a USB
+    /// stick. An old file is replaced only when the new one is good.
+    pub fn import_geoip(&self, src: &Path) -> Result<GeoIpStatus, String> {
+        let db = GeoDb::open(src)?;
+        let dest = self.shared.data_dir.join(GEOIP_FILE);
+        let tmp = self.shared.data_dir.join(format!("{GEOIP_FILE}.tmp"));
+        let copied = std::fs::copy(src, &tmp).and_then(|_| std::fs::rename(&tmp, &dest));
+        if let Err(e) = copied {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "Cornwall could not copy the GeoIP file into {}: {e}",
+                self.shared.data_dir.display()
+            ));
+        }
+        let status = db.status();
+        *write(&self.shared.geoip) = Some(db);
+        *write(&self.shared.geoip_error) = None;
+        Ok(status)
+    }
+
+    /// Stops using the GeoIP file and deletes the copy in the data folder.
+    pub fn remove_geoip(&self) -> Result<(), String> {
+        *write(&self.shared.geoip) = None;
+        *write(&self.shared.geoip_error) = None;
+        let path = self.shared.data_dir.join(GEOIP_FILE);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("Cornwall could not delete {}: {e}", path.display())),
+        }
     }
 
     /// Total bytes over the last `hours` hours, in buckets sized for a chart.
@@ -946,6 +1107,7 @@ impl Engine {
     /// before the app exits; later calls do nothing. Dropping the engine
     /// calls it too.
     pub fn shutdown(&self) {
+        self.shared.stopping.store(true, Ordering::Relaxed);
         let taken = lock(&self.sampler).take();
         if let Some((tx, thread)) = taken {
             let _ = tx.send(());

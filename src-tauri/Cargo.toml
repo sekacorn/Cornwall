@@ -14,3 +14,4 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["tray-icon"] }
 cornwall-core = { path = "../crates/cornwall-core" }
 tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"

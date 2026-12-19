@@ -34,6 +34,8 @@ const text = (c: Connection) => ({
   local: endpoint(c.local_addr, c.local_port),
   remote: endpoint(c.remote_addr, c.remote_port),
   state: c.state ?? "",
+  /** Host name and place, for example "dns.google · United States". */
+  where: [c.remote_name, c.remote_place].filter(Boolean).join(" · "),
 });
 
 /** One table row: identical sockets merged, with their count. */
@@ -91,7 +93,7 @@ export function Connections({ active }: { active: boolean }) {
       <div className="toolbar">
         <input
           type="search"
-          placeholder="Filter by app, address, port or state"
+          placeholder="Filter by app, address, name, place, port or state"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           aria-label="Filter connections"
@@ -124,7 +126,14 @@ export function Connections({ active }: { active: boolean }) {
                 </td>
                 <td>{t.protocol}</td>
                 <td className="mono">{t.local}</td>
-                <td className="mono">{t.remote}</td>
+                <td className="mono">
+                  {t.remote}
+                  {t.where && (
+                    <div className="where" title={t.where}>
+                      {t.where}
+                    </div>
+                  )}
+                </td>
                 <td>{t.state}</td>
               </tr>
             );

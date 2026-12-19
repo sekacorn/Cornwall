@@ -23,6 +23,7 @@ On Windows, Cornwall can also block the network traffic of an app and limit the 
 Cornwall does not send your data to the internet.
 The LAN scan is the only time that Cornwall sends data on its own.
 The LAN scan starts only when you click a scan button.
+If you turn on host names in Settings, Cornwall also sends remote addresses to your DNS server.
 
 ## Features per operating system
 
@@ -34,6 +35,7 @@ The LAN scan starts only when you click a scan button.
 | LAN devices (quick scan and deep scan) | Yes | Yes |
 | Data plan and data cap warning | Yes | Yes |
 | Alerts (new device, new app, data plan) | Yes | Yes |
+| Host names and places of connections (optional) | Yes | Yes |
 | Block an app | Yes, as administrator | No |
 | Upload speed limit per app | Yes, as administrator | No |
 | Download speed limit per app | No | No |
@@ -136,7 +138,7 @@ It keeps its data next to itself, the same as on Windows.
 
 - **Dashboard**: the current speeds, the graph of the last 5 minutes and the traffic of each app.
   Click a column title to sort the table.
-- **Connections**: the open network connections. Type in the filter box to find an app, an address or a port.
+- **Connections**: the open network connections. Type in the filter box to find an app, an address, a name, a place or a port.
 - **Devices**: click **Quick scan** to list the devices that your computer knows.
   Click **Deep scan** to also contact each address on your home network.
   Click a name to rename a device.
@@ -161,7 +163,29 @@ Windows cannot limit the download speed of an app without a driver, so Cornwall 
 Windows removes the limits when it restarts.
 Cornwall keeps the list of limits and turns them on again when it starts as administrator.
 If Cornwall does not run as administrator after a restart, the apps have no limits.
-- **Settings**: turn each alert on or off.
+- **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab.
+
+### Host names and places
+
+The Connections tab can show the host name and the place of each remote address.
+Both are off at the first start.
+Cornwall does not look up addresses on your local network.
+
+- **Host names**: in **Settings**, select **Show host names (reverse DNS)**.
+  Cornwall then sends each remote address to the DNS server of your computer.
+  Thus, your DNS server sees these addresses.
+- **Places**: Cornwall needs a GeoIP database in MaxMind DB format (`.mmdb`).
+  Cornwall does not download this file. Get a free country or city database, for example:
+  - GeoLite2 Country or GeoLite2 City from MaxMind (free account needed).
+  - IP to Country Lite or IP to City Lite from DB-IP (no account needed, license CC BY 4.0).
+
+  Unpack the file if it ends in `.gz`.
+  In **Settings**, click **Choose file…** and select the `.mmdb` file.
+  Cornwall copies the file into its data folder as `geoip.mmdb`. Thus, the file moves with the data folder.
+  Cornwall reads the file on your computer only.
+  To stop showing places, click **Remove**.
+  If you use a DB-IP file, Settings shows the credit that its license requires.
+  Download a new file every month, because addresses move between networks.
 
 ### Alerts
 

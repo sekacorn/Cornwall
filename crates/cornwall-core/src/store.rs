@@ -12,6 +12,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::alerts::{AlertSettings, PlanLevel};
+use crate::lookup::LookupSettings;
 use crate::model::{AppUsage, BlockRule, DataPlan, Device, SpeedLimit, UsageBucket};
 use crate::parsers::{is_randomized_mac, normalize_mac};
 
@@ -19,6 +20,7 @@ const SCHEMA_VERSION: i32 = 1;
 const DATA_PLAN_KEY: &str = "data_plan";
 const ALERT_SETTINGS_KEY: &str = "alert_settings";
 const PLAN_ALERTED_KEY: &str = "plan_alerted";
+const LOOKUP_SETTINGS_KEY: &str = "lookup_settings";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS total_minute (
@@ -286,6 +288,15 @@ impl Store {
 
     pub fn set_alert_settings(&self, settings: &AlertSettings) -> Result<()> {
         self.set_setting(ALERT_SETTINGS_KEY, settings)
+    }
+
+    /// Name and place lookups. All are off until the user changes them.
+    pub fn lookup_settings(&self) -> Result<LookupSettings> {
+        Ok(self.setting(LOOKUP_SETTINGS_KEY)?.unwrap_or_default())
+    }
+
+    pub fn set_lookup_settings(&self, settings: &LookupSettings) -> Result<()> {
+        self.set_setting(LOOKUP_SETTINGS_KEY, settings)
     }
 
     /// The highest data plan level already alerted, and the start of the
@@ -685,6 +696,10 @@ mod tests {
         s.set_plan_alerted(T0, PlanLevel::Warn).unwrap();
         assert_eq!(s.plan_alerted().unwrap(), Some((T0, PlanLevel::Warn)));
         s.clear_plan_alerted().unwrap();
+        assert!(!s.lookup_settings().unwrap().reverse_dns, "off by default");
+        s.set_lookup_settings(&LookupSettings { reverse_dns: true })
+            .unwrap();
+        assert!(s.lookup_settings().unwrap().reverse_dns);
         assert_eq!(s.plan_alerted().unwrap(), None);
     }
 

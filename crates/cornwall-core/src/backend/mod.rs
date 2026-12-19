@@ -243,6 +243,23 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     }
 }
 
+/// The host name of `ip` from reverse DNS, or `None`. Blocks until the DNS
+/// server answers. Only DNS is used: on Windows, the system call that most
+/// programs use (`getnameinfo`) also tries NetBIOS, which sends a packet to
+/// the remote host and waits seconds for addresses without a name.
+pub fn reverse_dns(ip: std::net::IpAddr) -> Option<String> {
+    #[cfg(windows)]
+    {
+        windows::reverse_dns(ip)
+    }
+    #[cfg(not(windows))]
+    {
+        dns_lookup::lookup_addr(&ip)
+            .ok()
+            .and_then(|n| crate::lookup::clean_name(&n))
+    }
+}
+
 /// `true` when the process runs as root.
 #[cfg(unix)]
 pub(crate) fn is_root() -> bool {

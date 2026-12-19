@@ -51,6 +51,22 @@ export interface Connection {
   state: string | null;
   pid: number | null;
   process: string | null;
+  /** Host name from reverse DNS, if it is on and known. */
+  remote_name: string | null;
+  /** Place from the GeoIP file, if there is one. */
+  remote_place: string | null;
+}
+
+export interface LookupSettings {
+  reverse_dns: boolean;
+}
+
+export interface GeoIpStatus {
+  loaded: boolean;
+  database_type: string | null;
+  /** Unix seconds. */
+  built: number | null;
+  error: string | null;
 }
 
 export interface Device {
@@ -137,6 +153,12 @@ export const api = {
   listLimits: () => call<LimitList>("list_limits"),
   relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
   ownExe: () => call<string | null>("own_exe"),
+  lookupSettings: () => call<LookupSettings>("lookup_settings"),
+  setLookupSettings: (settings: LookupSettings) =>
+    call<void>("set_lookup_settings", { settings }),
+  geoipStatus: () => call<GeoIpStatus>("geoip_status"),
+  chooseGeoip: () => call<GeoIpStatus | null>("choose_geoip"),
+  removeGeoip: () => call<void>("remove_geoip"),
   alertSettings: () => call<AlertSettings>("alert_settings"),
   setAlertSettings: (settings: AlertSettings) => call<void>("set_alert_settings", { settings }),
 };

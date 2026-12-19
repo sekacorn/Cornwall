@@ -105,6 +105,13 @@ pub struct Connection {
     pub state: Option<String>,
     pub pid: Option<u32>,
     pub process: Option<String>,
+    /// Host name of the remote address (reverse DNS), if the user turned
+    /// it on and a name is known.
+    #[serde(default)]
+    pub remote_name: Option<String>,
+    /// Place of the remote address from the GeoIP file, if there is one.
+    #[serde(default)]
+    pub remote_place: Option<String>,
 }
 
 /// One device seen on the local network.

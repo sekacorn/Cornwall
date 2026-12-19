@@ -98,6 +98,7 @@ fn build_tray(app: &App) -> tauri::Result<()> {
 fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let state = start_engine(app);
             if let Ok(engine) = &state.0 {
@@ -138,6 +139,11 @@ fn main() {
             commands::limit_app,
             commands::unlimit_app,
             commands::list_limits,
+            commands::lookup_settings,
+            commands::set_lookup_settings,
+            commands::geoip_status,
+            commands::choose_geoip,
+            commands::remove_geoip,
             commands::alert_settings,
             commands::set_alert_settings,
             commands::relaunch_as_admin,
