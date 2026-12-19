@@ -28,8 +28,8 @@ use sysinfo::{Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, System, Upda
 
 use crate::backend::{self, delta, PidBytes, TrafficSource};
 use crate::model::{
-    AppTraffic, AppUsage, Capabilities, Connection, DataPlan, DataPlanStatus, RatePoint, Snapshot,
-    UsageBucket,
+    AppTraffic, AppUsage, BlockRule, Capabilities, Connection, DataPlan, DataPlanStatus, Device,
+    RatePoint, Snapshot, UsageBucket,
 };
 use crate::store::{minute_start, Store};
 
@@ -95,7 +95,7 @@ fn is_loopback_name(name: &str) -> bool {
 /// - Virtual switches and bridges for VMs and containers (Hyper-V and WSL
 ///   vEthernet, Docker, VirtualBox, VMware). Their internet traffic leaves
 ///   through the real adapter as well.
-fn is_virtual_interface(name: &str, mac_is_zero: bool) -> bool {
+pub(crate) fn is_virtual_interface(name: &str, mac_is_zero: bool) -> bool {
     if mac_is_zero {
         return true;
     }
@@ -492,6 +492,9 @@ struct Shared {
     source: Box<dyn TrafficSource>,
     live: RwLock<Live>,
     procs: Mutex<ProcCache>,
+    /// Held for every firewall change (block, unblock, expiry), so they
+    /// never run at the same time for the same program.
+    firewall: Mutex<()>,
 }
 
 /// The running engine. Create one with [`Engine::start`]. Dropping it stops
@@ -534,6 +537,7 @@ impl Engine {
                 store_error: None,
             }),
             procs: Mutex::new(ProcCache::new()),
+            firewall: Mutex::new(()),
         });
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -686,6 +690,86 @@ impl Engine {
     /// Runs `f` with the store locked (devices, blocks).
     pub fn with_store<R>(&self, f: impl FnOnce(&mut Store) -> R) -> R {
         f(&mut lock(&self.shared.store))
+    }
+
+    // ---- LAN devices ----
+
+    /// Scans the local network and returns the devices found, sorted by IP.
+    /// A deep scan sends one datagram to each host of the local /24 first
+    /// and takes about two seconds. Call it on a background thread.
+    pub fn scan_devices(&self, deep: bool) -> Result<Vec<Device>, String> {
+        // The slow part runs without the store lock, so the sampler does
+        // not wait for it.
+        let entries = crate::devices::discover(deep)?;
+        crate::devices::record(&lock(&self.shared.store), &entries, unix_now())
+    }
+
+    /// Sets the custom name of a device. An empty name removes it.
+    pub fn rename_device(&self, mac: &str, name: &str) -> Result<(), String> {
+        lock(&self.shared.store)
+            .rename_device(mac, name)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every device that Cornwall has seen, ordered by MAC address.
+    pub fn known_devices(&self) -> Result<Vec<Device>, String> {
+        lock(&self.shared.store)
+            .devices()
+            .map_err(|e| e.to_string())
+    }
+
+    // ---- Firewall blocks ----
+
+    /// Blocks all network traffic of the program at `path`. `minutes`:
+    /// `None` is permanent; otherwise the block ends by itself after that
+    /// time. Runs netsh: call it on a background thread.
+    pub fn block_app(&self, path: &str, minutes: Option<u32>) -> Result<BlockRule, String> {
+        // Bad input gets its own message, before the rights check.
+        crate::firewall::validate_path(path)?;
+        crate::firewall::validate_minutes(minutes)?;
+        self.require_firewall()?;
+        let _fw = lock(&self.shared.firewall);
+        let rule = crate::firewall::block(path, minutes, unix_now())?;
+        let saved = lock(&self.shared.store).add_block(&rule.path, rule.created, rule.expires);
+        if let Err(e) = saved {
+            // Without a saved entry, Cornwall would not remove the rule
+            // later, so take it away now.
+            let _ = crate::firewall::unblock(path);
+            return Err(e.to_string());
+        }
+        Ok(rule)
+    }
+
+    /// Removes the block of the program at `path`.
+    pub fn unblock_app(&self, path: &str) -> Result<(), String> {
+        crate::firewall::validate_path(path)?;
+        self.require_firewall()?;
+        let _fw = lock(&self.shared.firewall);
+        crate::firewall::unblock(path)?;
+        lock(&self.shared.store)
+            .remove_block(path)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    /// All blocks that Cornwall made, oldest first.
+    pub fn list_blocks(&self) -> Result<Vec<BlockRule>, String> {
+        crate::firewall::list(&lock(&self.shared.store))
+    }
+
+    fn require_firewall(&self) -> Result<(), String> {
+        let caps = self.capabilities();
+        if caps.firewall {
+            return Ok(());
+        }
+        Err(if caps.platform == "windows" {
+            "Blocking apps needs administrator rights. Restart Cornwall as administrator."
+                .to_string()
+        } else {
+            "Blocking apps is not supported on this platform. Cornwall can block apps only \
+             with Windows Firewall, on Windows."
+                .to_string()
+        })
     }
 }
 
@@ -975,6 +1059,12 @@ impl Sampler {
     /// rule cannot be removed stays in the list and is tried again next
     /// minute.
     fn expire_blocks(&self, now: i64) {
+        // A block or unblock from the UI is running: try again next minute
+        // rather than stall the sampler. Under this lock the list cannot
+        // change between the read below and the removal.
+        let Ok(_fw) = self.shared.firewall.try_lock() else {
+            return;
+        };
         let blocks = match lock(&self.shared.store).blocks() {
             Ok(b) => b,
             Err(_) => return,

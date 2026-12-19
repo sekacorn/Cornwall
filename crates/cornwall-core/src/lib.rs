@@ -1,12 +1,13 @@
 //! Cornwall engine: traffic sampling, storage, LAN devices and firewall rules.
 //!
-//! This crate has no Tauri dependency. OS-specific code lives only in `backend`
-//! and in `firewall` (Windows).
+//! This crate has no Tauri dependency. OS-specific code lives in `backend`,
+//! `firewall` (Windows) and `oscmd` (paths of the system tools).
 
 pub mod backend;
 pub mod devices;
 pub mod engine;
 pub mod firewall;
 pub mod model;
+mod oscmd;
 pub mod parsers;
 pub mod store;

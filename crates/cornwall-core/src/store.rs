@@ -306,21 +306,30 @@ impl Store {
     // ---- firewall blocks ----
 
     /// Saves a block. A second block for the same path replaces the first.
-    pub fn add_block(&self, path: &str, created: i64, expires: Option<i64>) -> Result<()> {
-        self.conn.execute(
+    /// Paths are Windows paths, so letter case does not matter: a block for
+    /// `C:\App\a.exe` replaces one for `c:\app\A.EXE`.
+    pub fn add_block(&mut self, path: &str, created: i64, expires: Option<i64>) -> Result<()> {
+        let t = self.conn.transaction()?;
+        t.execute(
+            "DELETE FROM blocks WHERE path = ?1 COLLATE NOCASE AND path <> ?1",
+            [path],
+        )?;
+        t.execute(
             "INSERT INTO blocks (path, created, expires) VALUES (?1, ?2, ?3)
              ON CONFLICT(path) DO UPDATE SET created = excluded.created, expires = excluded.expires",
             params![path, created, expires],
         )?;
+        t.commit()?;
         Ok(())
     }
 
-    /// Removes a block. Returns `true` if it existed.
+    /// Removes a block, whatever the letter case of `path`. Returns `true`
+    /// if it existed.
     pub fn remove_block(&self, path: &str) -> Result<bool> {
         Ok(self
             .conn
-            .execute("DELETE FROM blocks WHERE path = ?1", [path])?
-            == 1)
+            .execute("DELETE FROM blocks WHERE path = ?1 COLLATE NOCASE", [path])?
+            > 0)
     }
 
     /// Runs raw SQL. Tests use it to make writes fail on purpose.
@@ -525,8 +534,24 @@ mod tests {
     }
 
     #[test]
+    fn blocks_ignore_letter_case_like_windows_paths() {
+        let mut s = mem();
+        s.add_block(r"C:\Apps\Game.exe", T0, Some(T0 + 900))
+            .unwrap();
+        // The same program with other letter case replaces the block.
+        s.add_block(r"c:\apps\GAME.EXE", T0 + 5, None).unwrap();
+        let b = s.blocks().unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].path, r"c:\apps\GAME.EXE");
+        assert_eq!(b[0].expires, None);
+        // Unblocking with yet another case finds it.
+        assert!(s.remove_block(r"C:\APPS\game.exe").unwrap());
+        assert!(s.blocks().unwrap().is_empty());
+    }
+
+    #[test]
     fn blocks_add_replace_remove() {
-        let s = mem();
+        let mut s = mem();
         s.add_block(r"C:\Games\game.exe", T0 + 10, Some(T0 + 910))
             .unwrap();
         s.add_block(r"C:\Apps\app.exe", T0, None).unwrap();
