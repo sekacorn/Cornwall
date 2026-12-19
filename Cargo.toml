@@ -1,0 +1,17 @@
+[workspace]
+members = ["crates/cornwall-core", "src-tauri"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["Sekacorn"]
+license = "Apache-2.0"
+repository = "https://github.com/sekacorn/cornwall"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1
