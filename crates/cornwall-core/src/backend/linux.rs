@@ -21,8 +21,8 @@ const POLL: Duration = Duration::from_secs(1);
 /// Largest netlink buffer that one read takes.
 const RECV_BUF: usize = 64 * 1024;
 
-const NOTE_MONITOR_ONLY: &str = "Blocking apps and speed limits are not available on Linux \
-     in this version. Cornwall only monitors traffic.";
+const NOTE_CONTROL: &str = "On Linux, blocks and upload limits work only while Cornwall \
+     runs. Cornwall asks for your password the first time it needs them after it starts.";
 const NOTE_TCP_ONLY: &str = "On Linux, Cornwall counts the TCP traffic of each app. UDP \
      traffic (for example QUIC in browsers, calls and games) shows only in the total speed. A \
      connection that opens and closes within one second can be missed.";
@@ -236,15 +236,20 @@ impl Tracker {
 
 pub fn start() -> Box<dyn TrafficSource> {
     let root = super::is_root();
+    let control = crate::linuxctl::client::available();
     let mut caps = Capabilities {
         platform: "linux".into(),
         elevated: root,
         per_app_traffic: false,
-        firewall: false,
-        shaping: false,
+        firewall: control.is_ok(),
+        shaping: control.is_ok(),
         notes: Vec::new(),
-        info: vec![NOTE_MONITOR_ONLY.into(), NOTE_TCP_ONLY.into()],
+        info: vec![NOTE_TCP_ONLY.into()],
     };
+    match control {
+        Ok(()) => caps.info.insert(0, NOTE_CONTROL.into()),
+        Err(e) => caps.notes.push(e),
+    }
 
     // Check once that the kernel answers, so the UI can say why per-app
     // traffic is off.

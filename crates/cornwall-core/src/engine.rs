@@ -527,9 +527,17 @@ struct Shared {
     alerter: Mutex<Alerter>,
     alert_settings: RwLock<AlertSettings>,
     /// Held for every upload limit change (set, remove, turn on at start).
+    /// Linux uses `firewall` for both.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     shaping: Mutex<()>,
-    /// Why the saved limits could not be turned on at start, if they could not.
+    /// Why the saved limits could not be turned on at start, if they could
+    /// not. On Linux it covers the saved blocks too.
     shaping_error: RwLock<Option<String>>,
+    /// The root helper that enforces blocks and limits on Linux, while it
+    /// runs. Held while rules are sent, so the helper always gets the
+    /// latest list.
+    #[cfg(target_os = "linux")]
+    control: Mutex<Option<crate::linuxctl::client::Client>>,
     lookup_settings: RwLock<LookupSettings>,
     names: Mutex<NameCache>,
     geoip: RwLock<Option<GeoDb>>,
@@ -600,10 +608,38 @@ fn load_vendors(data_dir: &Path) -> (VendorTable, Option<String>) {
 /// Turns the saved upload limits on again, on a background thread.
 /// Windows clears QoS policies when it restarts, so this runs at every
 /// start. Without the rights, or without saved limits, it does nothing.
+/// On Linux it starts the helper for the saved blocks and limits.
 fn reapply_limits(shared: &Arc<Shared>) {
     if !shared.source.capabilities().shaping {
         return;
     }
+    #[cfg(target_os = "linux")]
+    {
+        let worker = Arc::clone(shared);
+        let spawned = thread::Builder::new()
+            .name("cornwall-limits".into())
+            .spawn(move || {
+                let shared = worker;
+                let _fw = lock(&shared.firewall);
+                if let Err(e) = sync_linux(&shared, true) {
+                    *write(&shared.shaping_error) = Some(format!(
+                        "Your saved blocks and upload limits are off. {e} Block or limit an \
+                         app to try again."
+                    ));
+                }
+            });
+        if let Err(e) = spawned {
+            *write(&shared.shaping_error) = Some(format!(
+                "Cornwall could not turn on the saved blocks and upload limits: {e}"
+            ));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    reapply_windows_limits(shared);
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reapply_windows_limits(shared: &Arc<Shared>) {
     let worker = Arc::clone(shared);
     let spawned = thread::Builder::new()
         .name("cornwall-limits".into())
@@ -624,6 +660,44 @@ fn reapply_limits(shared: &Arc<Shared>) {
         *write(&shared.shaping_error) = Some(format!(
             "Cornwall could not turn on the saved upload limits: {e}"
         ));
+    }
+}
+
+/// Sends the saved blocks and limits to the Linux root helper.
+///
+/// `start`: start the helper (pkexec asks for the password) when it does
+/// not run. Without `start`, or with no rule to send, a helper that does
+/// not run stays off. Locks the helper, then the store.
+#[cfg(target_os = "linux")]
+fn sync_linux(shared: &Shared, start: bool) -> Result<(), String> {
+    use crate::linuxctl::client::{ApplyError, Client};
+    let mut ctl = lock(&shared.control);
+    let rules = {
+        let store = lock(&shared.store);
+        let blocks = store.blocks().map_err(|e| e.to_string())?;
+        let limits = store.limits().map_err(|e| e.to_string())?;
+        crate::linuxctl::rules_from(&blocks, &limits)
+    };
+    if !ctl.as_mut().is_some_and(|c| c.alive()) {
+        *ctl = None;
+        if !start || rules.is_empty() {
+            return Ok(());
+        }
+        *ctl = Some(Client::start()?);
+    }
+    let Some(client) = ctl.as_mut() else {
+        return Ok(());
+    };
+    match client.apply(&rules) {
+        Ok(()) => {
+            *write(&shared.shaping_error) = None;
+            Ok(())
+        }
+        Err(ApplyError::Rejected(e)) => Err(e),
+        Err(ApplyError::Stopped(e)) => {
+            *ctl = None;
+            Err(e)
+        }
     }
 }
 
@@ -693,6 +767,8 @@ impl Engine {
             alert_settings: RwLock::new(alert_settings),
             shaping: Mutex::new(()),
             shaping_error: RwLock::new(None),
+            #[cfg(target_os = "linux")]
+            control: Mutex::new(None),
             lookup_settings: RwLock::new(lookup_settings),
             names: Mutex::new(NameCache::new()),
             geoip: RwLock::new(geoip),
@@ -1083,15 +1159,22 @@ impl Engine {
         }
         self.require_firewall()?;
         let _fw = lock(&self.shared.firewall);
-        let rule = crate::firewall::block(path, minutes, unix_now())?;
-        let saved = lock(&self.shared.store).add_block(&rule.path, rule.created, rule.expires);
-        if let Err(e) = saved {
-            // Without a saved entry, Cornwall would not remove the rule
-            // later, so take it away now.
-            let _ = crate::firewall::unblock(path);
-            return Err(e.to_string());
+        #[cfg(target_os = "linux")]
+        {
+            self.block_linux(path, minutes)
         }
-        Ok(rule)
+        #[cfg(not(target_os = "linux"))]
+        {
+            let rule = crate::firewall::block(path, minutes, unix_now())?;
+            let saved = lock(&self.shared.store).add_block(&rule.path, rule.created, rule.expires);
+            if let Err(e) = saved {
+                // Without a saved entry, Cornwall would not remove the rule
+                // later, so take it away now.
+                let _ = crate::firewall::unblock(path);
+                return Err(e.to_string());
+            }
+            Ok(rule)
+        }
     }
 
     /// Removes the block of the program at `path`.
@@ -1099,11 +1182,18 @@ impl Engine {
         crate::firewall::validate_path(path)?;
         self.require_firewall()?;
         let _fw = lock(&self.shared.firewall);
-        crate::firewall::unblock(path)?;
-        lock(&self.shared.store)
-            .remove_block(path)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        #[cfg(target_os = "linux")]
+        {
+            self.unblock_linux(path)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            crate::firewall::unblock(path)?;
+            lock(&self.shared.store)
+                .remove_block(path)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// All blocks that Cornwall made, oldest first.
@@ -1119,27 +1209,44 @@ impl Engine {
         crate::shaping::validate_path(path)?;
         crate::shaping::validate_rate(up_bps)?;
         self.require_shaping()?;
-        let _sh = lock(&self.shared.shaping);
-        let limit = crate::shaping::limit(path, up_bps, unix_now())?;
-        if let Err(e) = lock(&self.shared.store).set_limit(&limit) {
-            // Without a saved entry, Cornwall would not remove the policy
-            // later, so take it away now.
-            let _ = crate::shaping::unlimit(path);
-            return Err(e.to_string());
+        #[cfg(target_os = "linux")]
+        {
+            // Blocks and limits go to the helper together: one lock.
+            let _fw = lock(&self.shared.firewall);
+            self.limit_linux(path, up_bps)
         }
-        Ok(limit)
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _sh = lock(&self.shared.shaping);
+            let limit = crate::shaping::limit(path, up_bps, unix_now())?;
+            if let Err(e) = lock(&self.shared.store).set_limit(&limit) {
+                // Without a saved entry, Cornwall would not remove the policy
+                // later, so take it away now.
+                let _ = crate::shaping::unlimit(path);
+                return Err(e.to_string());
+            }
+            Ok(limit)
+        }
     }
 
     /// Removes the upload limit of the program at `path`.
     pub fn unlimit_app(&self, path: &str) -> Result<(), String> {
         crate::shaping::validate_path(path)?;
         self.require_shaping()?;
-        let _sh = lock(&self.shared.shaping);
-        crate::shaping::unlimit(path)?;
-        lock(&self.shared.store)
-            .remove_limit(path)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        #[cfg(target_os = "linux")]
+        {
+            let _fw = lock(&self.shared.firewall);
+            self.unlimit_linux(path)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _sh = lock(&self.shared.shaping);
+            crate::shaping::unlimit(path)?;
+            lock(&self.shared.store)
+                .remove_limit(path)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// The saved upload limits, and the start error, if any.
@@ -1159,6 +1266,8 @@ impl Engine {
         Err(if caps.platform == "windows" {
             "Upload limits need administrator rights. Restart Cornwall as administrator."
                 .to_string()
+        } else if caps.platform == "linux" {
+            linux_control_off()
         } else {
             "Speed limits are not supported on this platform. Cornwall can limit the upload \
              speed of apps only on Windows."
@@ -1174,11 +1283,119 @@ impl Engine {
         Err(if caps.platform == "windows" {
             "Blocking apps needs administrator rights. Restart Cornwall as administrator."
                 .to_string()
+        } else if caps.platform == "linux" {
+            linux_control_off()
         } else {
             "Blocking apps is not supported on this platform. Cornwall can block apps only \
              with Windows Firewall, on Windows."
                 .to_string()
         })
+    }
+}
+
+/// Why blocks and limits are off on Linux, for the user.
+fn linux_control_off() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        if let Err(e) = crate::linuxctl::client::available() {
+            return e;
+        }
+    }
+    "Blocking apps and upload limits are off on this computer.".to_string()
+}
+
+/// Linux: the store holds the rules; the helper gets the full list after
+/// each change. If the helper does not take a change, the store goes back
+/// to how it was. The caller holds the firewall lock.
+#[cfg(target_os = "linux")]
+impl Engine {
+    fn block_linux(&self, path: &str, minutes: Option<u32>) -> Result<BlockRule, String> {
+        let now = unix_now();
+        let rule = BlockRule {
+            path: path.to_string(),
+            created: now,
+            expires: crate::firewall::expires_at(now, minutes),
+        };
+        let before = self.find_block(path)?;
+        lock(&self.shared.store)
+            .add_block(&rule.path, rule.created, rule.expires)
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = sync_linux(&self.shared, true) {
+            let mut store = lock(&self.shared.store);
+            let _ = match before {
+                Some(b) => store.add_block(&b.path, b.created, b.expires),
+                None => store.remove_block(path).map(|_| ()),
+            };
+            return Err(e);
+        }
+        Ok(rule)
+    }
+
+    fn unblock_linux(&self, path: &str) -> Result<(), String> {
+        let before = self.find_block(path)?;
+        lock(&self.shared.store)
+            .remove_block(path)
+            .map_err(|e| e.to_string())?;
+        // No helper means no rule is in effect: no password for this.
+        if let Err(e) = sync_linux(&self.shared, false) {
+            if let Some(b) = before {
+                let _ = lock(&self.shared.store).add_block(&b.path, b.created, b.expires);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn limit_linux(&self, path: &str, up_bps: u64) -> Result<SpeedLimit, String> {
+        let limit = SpeedLimit {
+            path: path.to_string(),
+            up_bps,
+            created: unix_now(),
+        };
+        let before = self.find_limit(path)?;
+        lock(&self.shared.store)
+            .set_limit(&limit)
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = sync_linux(&self.shared, true) {
+            let mut store = lock(&self.shared.store);
+            let _ = match before {
+                Some(l) => store.set_limit(&l),
+                None => store.remove_limit(path).map(|_| ()),
+            };
+            return Err(e);
+        }
+        Ok(limit)
+    }
+
+    fn unlimit_linux(&self, path: &str) -> Result<(), String> {
+        let before = self.find_limit(path)?;
+        lock(&self.shared.store)
+            .remove_limit(path)
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = sync_linux(&self.shared, false) {
+            if let Some(l) = before {
+                let _ = lock(&self.shared.store).set_limit(&l);
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// The saved block of `path`. The store compares paths like this.
+    fn find_block(&self, path: &str) -> Result<Option<BlockRule>, String> {
+        Ok(lock(&self.shared.store)
+            .blocks()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|b| b.path.eq_ignore_ascii_case(path)))
+    }
+
+    fn find_limit(&self, path: &str) -> Result<Option<SpeedLimit>, String> {
+        Ok(lock(&self.shared.store)
+            .limits()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|l| l.path.eq_ignore_ascii_case(path)))
     }
 }
 
@@ -1192,6 +1409,11 @@ impl Engine {
         if let Some((tx, thread)) = taken {
             let _ = tx.send(());
             let _ = thread.join();
+        }
+        // Closing the pipe makes the helper remove its rules and end.
+        #[cfg(target_os = "linux")]
+        {
+            *lock(&self.shared.control) = None;
         }
     }
 }
@@ -1593,10 +1815,52 @@ impl Sampler {
             Ok(b) => b,
             Err(_) => return,
         };
-        for b in blocks {
-            if b.expires.is_some_and(|t| t <= now) && crate::firewall::unblock(&b.path).is_ok() {
-                let _ = lock(&self.shared.store).remove_block(&b.path);
+        #[cfg(target_os = "linux")]
+        {
+            let expired: Vec<BlockRule> = blocks
+                .into_iter()
+                .filter(|b| b.expires.is_some_and(|t| t <= now))
+                .collect();
+            if !expired.is_empty() {
+                for b in &expired {
+                    let _ = lock(&self.shared.store).remove_block(&b.path);
+                }
+                if sync_linux(&self.shared, false).is_err() {
+                    // Try again next minute.
+                    let mut store = lock(&self.shared.store);
+                    for b in &expired {
+                        let _ = store.add_block(&b.path, b.created, b.expires);
+                    }
+                }
             }
+            self.check_linux_helper();
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            for b in blocks {
+                if b.expires.is_some_and(|t| t <= now) && crate::firewall::unblock(&b.path).is_ok()
+                {
+                    let _ = lock(&self.shared.store).remove_block(&b.path);
+                }
+            }
+        }
+    }
+
+    /// Says so in the Block & Limit tab when the Linux helper ended by
+    /// itself (for example, it was stopped), because then no rule is in
+    /// effect.
+    #[cfg(target_os = "linux")]
+    fn check_linux_helper(&self) {
+        let Ok(mut ctl) = self.shared.control.try_lock() else {
+            return;
+        };
+        if ctl.as_mut().is_some_and(|c| !c.alive()) {
+            *ctl = None;
+            *write(&self.shared.shaping_error) = Some(
+                "The Cornwall helper stopped, so your blocks and upload limits are off. Block \
+                 or limit an app to turn them on again."
+                    .into(),
+            );
         }
     }
 

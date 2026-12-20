@@ -28,7 +28,7 @@ pub const MAX_BPS: u64 = 10_000_000_000;
 
 #[cfg(not(windows))]
 const NOT_SUPPORTED: &str = "Speed limits are not supported on this platform. Cornwall can \
-     limit the upload speed of apps only on Windows.";
+     limit the upload speed of apps only on Windows and Linux.";
 
 /// Environment variable with the policies to set, one per line:
 /// `name<TAB>bps<TAB>path`.
@@ -205,9 +205,15 @@ mod tests {
             .contains("64 kbit/s"));
     }
 
+    /// A valid program path on this OS.
+    #[cfg(target_os = "linux")]
+    const NATIVE: &str = "/usr/bin/app";
+    #[cfg(not(target_os = "linux"))]
+    const NATIVE: &str = APP;
+
     #[test]
     fn paths_are_checked_like_blocks() {
-        assert!(validate_path(APP).is_ok());
+        assert!(validate_path(NATIVE).is_ok());
         let e = validate_path("app.exe").unwrap_err();
         assert!(e.starts_with("Cornwall cannot limit"), "{e}");
         assert!(validate_path(r#"C:\a"b.exe"#).is_err());
@@ -258,16 +264,16 @@ mod tests {
         assert!(limit("app.exe", 1_000_000, 0)
             .unwrap_err()
             .contains("full path"));
-        assert!(limit(APP, 1, 0).unwrap_err().contains("64 kbit/s"));
-        assert!(unlimit(r"C:\a.bat").unwrap_err().contains(".exe"));
+        assert!(limit(NATIVE, 1, 0).unwrap_err().contains("64 kbit/s"));
+        assert!(unlimit("a.bat").unwrap_err().contains("full path"));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn other_platforms_say_not_supported() {
-        assert!(limit(APP, 1_000_000, 0)
+        assert!(limit(NATIVE, 1_000_000, 0)
             .unwrap_err()
             .contains("not supported"));
-        assert!(unlimit(APP).unwrap_err().contains("not supported"));
+        assert!(unlimit(NATIVE).unwrap_err().contains("not supported"));
     }
 }

@@ -37,13 +37,12 @@ If you turn on host names in Settings, Cornwall also sends remote addresses to y
 | Alerts (new device, new app, data plan) | Yes | Yes | Yes |
 | Host names and places of connections (optional) | Yes | Yes | Yes |
 | Maker of each LAN device (optional) | Yes | Yes | Yes |
-| Block an app | Yes, as administrator | No | No |
-| Upload speed limit per app | Yes, as administrator | No | No |
+| Block an app | Yes, as administrator | No | Yes, with your password (see [Linux](#block-and-limit-apps-on-linux)) |
+| Upload speed limit per app | Yes, as administrator | No | Yes, with your password |
 | Download speed limit per app | No | No | No |
 | Tray icon (menu bar on macOS) | Yes | Yes | Yes, if the desktop shows tray icons |
 
-On macOS and Linux, Cornwall only monitors.
-On Linux, blocking and speed limits need root rights and firewall rules for each app. A later version can add them.
+On macOS, Cornwall only monitors.
 To block an app on macOS, a program needs a signed network extension.
 A network extension must be installed in `/Applications`.
 Thus, a portable app cannot block apps on macOS.
@@ -183,6 +182,7 @@ On other systems, install the package `libwebkit2gtk-4.1-0` (Debian and Ubuntu) 
 
 Cornwall does not need root rights on Linux.
 Do not start Cornwall with `sudo`, because the window then runs as root.
+Blocks and upload limits ask for your password when Cornwall needs them (see [Block and limit apps on Linux](#block-and-limit-apps-on-linux)).
 
 ### How Cornwall reads traffic per app on Linux
 
@@ -201,6 +201,40 @@ The tray icon needs the library `libayatana-appindicator3`. The AppImage contain
 GNOME shows tray icons only with an extension, for example "AppIndicator and KStatusNotifierItem Support".
 Without a tray icon, Cornwall stops when you close its window.
 
+### Block and limit apps on Linux
+
+The first time that you block or limit an app, Linux asks for your password.
+Cornwall then starts a small helper with root rights (the same file, started with `pkexec`).
+The Cornwall window does not get root rights.
+
+The helper does these steps:
+
+1. It puts each process of the app in its own control group (cgroup), in `/sys/fs/cgroup/cornwall`.
+   Linux tells the helper when a program starts, so a new process of the app goes into the group at once.
+2. To block the app, it adds firewall rules (the nftables table `inet cornwall`).
+   The rules drop all traffic of the group, except traffic on the same computer (loopback).
+3. To limit the upload speed, it adds a queue with a speed limit (`tc`, HTB) to each network interface that has a default route.
+4. It closes the open connections of a blocked app, because a connection keeps the group in which it opened.
+
+The blocks and limits work only while Cornwall runs.
+When you close Cornwall, the helper removes its rules, its queues and its groups.
+The next time that Cornwall starts with saved blocks or limits, Linux asks for your password again.
+If you do not give the password, the blocks and limits stay off until you block or limit an app again.
+
+These are the limits:
+
+- You need Linux 5.13 or later, cgroup v2, and the programs `nft` (package `nftables`), `tc` (package `iproute2`) and `pkexec` (package `polkit` or `pkexec`).
+  Ubuntu 22.04 and later and Fedora 36 and later have all of them.
+  If one is missing, Cornwall shows which one in the Block & Limit tab.
+- A block or limit also covers the programs that the app starts.
+- A limit applies only to the connections that the app opens after you set it.
+- Some Linux kernels do not let Cornwall close the open connections.
+  Then the open connections of a blocked app stay until the app closes them. Restart the app to stop them.
+- Linux cannot limit the download speed of an app this way.
+- Cornwall does not change the network queue of an interface if another program set it up (for example `cake`).
+  Then upload limits are off for that interface.
+- Apps from Flatpak and Snap can show another program path. Cornwall then can miss some of their processes.
+
 ## Use Cornwall
 
 - **Dashboard**: the current speeds, the graph of the last 5 minutes and the traffic of each app.
@@ -213,12 +247,13 @@ Without a tray icon, Cornwall stops when you close its window.
   Scan only networks that you own or that you have permission to scan.
 - **Data Plan**: enter your data cap in GB, the day when your cycle starts and the warning level.
   The bar becomes amber at the warning level and red at 100 %.
-- **Block & Limit** (Windows only): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
+- **Block & Limit** (Windows and Linux): select **Permanent**, **15 min** or **1 h**, then click **Block** next to an app.
   Click **Unblock** to remove a block.
   Cornwall removes a temporary block when its time ends.
-  To do this, Cornwall must run as administrator.
+  On Windows, Cornwall must run as administrator to do this.
   If Cornwall is closed, or runs without administrator rights, when the time ends, the block stays.
   Cornwall then removes the block in the first minute after it starts again as administrator.
+  On Linux, a block works only while Cornwall runs (see [Block and limit apps on Linux](#block-and-limit-apps-on-linux)).
   To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
   Click **Remove limit** to remove a limit.
 - **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab. Add the IEEE list for the **Maker** column of the Devices tab.
@@ -232,6 +267,8 @@ Windows cannot limit the download speed of an app without a driver, so Cornwall 
 Windows removes the limits when it restarts.
 Cornwall keeps the list of limits and turns them on again when it starts as administrator.
 If Cornwall does not run as administrator after a restart, the apps have no limits.
+
+On Linux, Cornwall uses `tc` and nftables. See [Block and limit apps on Linux](#block-and-limit-apps-on-linux).
 
 ### Host names and places
 

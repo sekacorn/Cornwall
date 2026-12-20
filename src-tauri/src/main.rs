@@ -128,6 +128,13 @@ fn build_tray(app: &App) -> tauri::Result<()> {
 }
 
 fn main() {
+    // The root helper for blocks and upload limits on Linux. It has no
+    // window: it only talks to the Cornwall that started it.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(cornwall_core::linuxctl::HELPER_ARG) {
+        std::process::exit(cornwall_core::linuxctl::run_helper());
+    }
+
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())

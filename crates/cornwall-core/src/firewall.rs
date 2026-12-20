@@ -7,8 +7,9 @@
 //! output is localized. Only exit codes are read.
 //!
 //! The path checks and the argument builders are pure, so their tests run
-//! on every OS. On macOS and Linux, [`block`] and [`unblock`] return a
-//! "not supported" error.
+//! on every OS. On other OSes, [`block`] and [`unblock`] return a "not
+//! supported" error. Linux blocks apps in another way: see
+//! [`crate::linuxctl`].
 
 use crate::model::BlockRule;
 use crate::store::Store;
@@ -19,7 +20,7 @@ pub const MAX_MINUTES: u32 = 7 * 24 * 60;
 
 #[cfg(not(windows))]
 const NOT_SUPPORTED: &str = "Blocking apps is not supported on this platform. Cornwall can \
-     block apps only with Windows Firewall, on Windows.";
+     block apps only on Windows and Linux.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dir {
@@ -46,8 +47,20 @@ pub fn validate_path(path: &str) -> Result<(), String> {
 }
 
 /// [`validate_path`] for any action: `verb` goes into the error text
-/// ("Cornwall cannot <verb> ...").
+/// ("Cornwall cannot <verb> ..."). Linux has its own path rules.
 pub(crate) fn validate_program(path: &str, verb: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        validate_unix_program(path, verb)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        validate_windows_program(path, verb)
+    }
+}
+
+/// The checks that every OS shares.
+fn validate_common(path: &str, verb: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("Cornwall cannot {verb} \"{path}\": {why}"));
     if path.trim().is_empty() {
         return Err(format!(
@@ -63,6 +76,31 @@ pub(crate) fn validate_program(path: &str, verb: &str) -> Result<(), String> {
     if path != path.trim() {
         return bad("the path starts or ends with a space.");
     }
+    Ok(())
+}
+
+/// Linux rules: an absolute path, as `/proc/<pid>/exe` shows it, with no
+/// `"` and no control characters, and no `/./` or `/../` parts.
+pub(crate) fn validate_unix_program(path: &str, verb: &str) -> Result<(), String> {
+    validate_common(path, verb)?;
+    let bad = |why: &str| Err(format!("Cornwall cannot {verb} \"{path}\": {why}"));
+    if !path.starts_with('/') || path.len() < 2 || path.ends_with('/') {
+        return bad("the path must be a full path, for example /usr/bin/app.");
+    }
+    if path.split('/').any(|part| part == "." || part == "..") {
+        return bad("the path must not contain . or .. parts.");
+    }
+    if path.len() > 4096 {
+        return bad("the path is too long.");
+    }
+    Ok(())
+}
+
+/// Windows rules: see [`validate_path`].
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub(crate) fn validate_windows_program(path: &str, verb: &str) -> Result<(), String> {
+    validate_common(path, verb)?;
+    let bad = |why: &str| Err(format!("Cornwall cannot {verb} \"{path}\": {why}"));
     let b = path.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
     let unc = path.starts_with("\\\\") && path.len() > 2;
@@ -223,7 +261,33 @@ mod tests {
             r"\\server\share\tool.exe",
             r"C:\Users\Zoë\Ünïcode\app.exe",
         ] {
-            assert_eq!(validate_path(p), Ok(()), "{p}");
+            assert_eq!(validate_windows_program(p, "block"), Ok(()), "{p}");
+        }
+    }
+
+    #[test]
+    fn linux_paths_follow_linux_rules() {
+        for p in [
+            "/usr/bin/curl",
+            "/opt/My App/app",
+            "/home/zoë/.local/bin/tool",
+        ] {
+            assert_eq!(validate_unix_program(p, "block"), Ok(()), "{p}");
+        }
+        let cases = [
+            ("", "without a program path"),
+            ("usr/bin/curl", "full path"),
+            (r"C:\app.exe", "full path"),
+            ("/", "full path"),
+            ("/usr/bin/", "full path"),
+            ("/usr/../bin/sh", ". or .."),
+            ("/usr/./bin/sh", ". or .."),
+            ("/usr/bin/a\tb", "control character"),
+            ("/usr/bin/a\"b", "quotation mark"),
+        ];
+        for (p, why) in cases {
+            let err = validate_unix_program(p, "block").unwrap_err();
+            assert!(err.contains(why), "{p:?}: {err}");
         }
     }
 
@@ -244,7 +308,7 @@ mod tests {
             ("/usr/bin/app.exe", "full path"),
         ];
         for (p, why) in cases {
-            let err = validate_path(p).unwrap_err();
+            let err = validate_windows_program(p, "block").unwrap_err();
             assert!(err.contains(why), "{p:?}: {err}");
         }
     }
@@ -299,18 +363,26 @@ mod tests {
         assert_eq!(expires_at(1_000, Some(15)), Some(1_900));
     }
 
+    /// A valid program path on this OS.
+    #[cfg(target_os = "linux")]
+    const NATIVE: &str = "/usr/bin/app";
+    #[cfg(not(target_os = "linux"))]
+    const NATIVE: &str = APP;
+
     #[test]
     fn bad_input_is_rejected_before_any_firewall_call() {
         // These must fail on every OS without running netsh.
         assert!(block("app.exe", None, 0).unwrap_err().contains("full path"));
-        assert!(block(APP, Some(0), 0).unwrap_err().contains("1 to"));
-        assert!(unblock(r"C:\a.bat").unwrap_err().contains(".exe"));
+        assert!(block(NATIVE, Some(0), 0).unwrap_err().contains("1 to"));
+        assert!(unblock("a.bat").unwrap_err().contains("full path"));
     }
 
     #[cfg(not(windows))]
     #[test]
     fn other_platforms_say_not_supported() {
-        assert!(block(APP, None, 0).unwrap_err().contains("not supported"));
-        assert!(unblock(APP).unwrap_err().contains("not supported"));
+        assert!(block(NATIVE, None, 0)
+            .unwrap_err()
+            .contains("not supported"));
+        assert!(unblock(NATIVE).unwrap_err().contains("not supported"));
     }
 }

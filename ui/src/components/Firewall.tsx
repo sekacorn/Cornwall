@@ -62,6 +62,7 @@ export function Firewall({
     api.ownExe().then(setOwnExe, () => setOwnExe(null));
   }, []);
   const list = useMemo(() => programs(apps, ownExe), [apps, ownExe]);
+  const linux = caps.platform === "linux";
   const blocked = new Set(blocks.map((b) => b.path.toLowerCase()));
   const limitOf = new Map(limits.map((l) => [l.path.toLowerCase(), l.up_bps]));
 
@@ -94,6 +95,8 @@ export function Firewall({
   return (
     <div className="tab">
       {error && <p className="error">{error}</p>}
+      {/* On Linux, one helper enforces blocks and limits, so its error covers both. */}
+      {linux && limitError && <p className="error">{limitError}</p>}
 
       <h2>Blocked apps</h2>
       {blocks.length === 0 ? (
@@ -137,8 +140,8 @@ export function Firewall({
       )}
 
       <h2>Upload limits</h2>
-      {limitError && <p className="error">{limitError}</p>}
-      {limits.length > 0 && !caps.shaping && (
+      {!linux && limitError && <p className="error">{limitError}</p>}
+      {!linux && limits.length > 0 && !caps.shaping && (
         <p className="muted">
           Windows removes the limits when it restarts. Cornwall turns them on again when it
           starts as administrator.
@@ -204,9 +207,24 @@ export function Firewall({
           </select>
         </label>
       </div>
-      <p className="muted">
-        Windows can limit only the upload speed of an app. It cannot limit the download speed.
-      </p>
+      {linux ? (
+        <>
+          <p className="muted">
+            Linux limits only the upload speed of an app. A block or limit also covers the
+            programs that the app starts. A limit applies to the connections that the app opens
+            after you set it.
+          </p>
+          <p className="muted">
+            When you block an app, Cornwall closes its open connections. If your Linux kernel
+            does not allow this, the open connections stay until the app closes them. Restart the
+            app to stop them.
+          </p>
+        </>
+      ) : (
+        <p className="muted">
+          Windows can limit only the upload speed of an app. It cannot limit the download speed.
+        </p>
+      )}
       {!caps.per_app_traffic ? (
         <p className="muted">
           The list of apps needs traffic per app, which is off. See the note above.
