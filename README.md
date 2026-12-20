@@ -94,8 +94,15 @@ To get these features, do one of these steps:
 - In Cornwall, click **Restart as administrator**. Then click **Yes** in the Windows prompt.
 - Right-click the executable and click **Run as administrator**.
 
-Windows needs Microsoft Edge WebView2.
-Windows 10 and Windows 11 include it.
+Cornwall needs the Microsoft Edge WebView2 Runtime.
+Most installations of Windows 10 and Windows 11 have it.
+Windows 10 LTSC and some minimal installations of Windows do not have it.
+If Cornwall does not start, install the runtime:
+
+- Run `winget install Microsoft.EdgeWebView2Runtime`, or
+- Download the Evergreen installer from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+If you install Cornwall with winget, winget installs the runtime when it is missing.
 
 ## First run on macOS
 
