@@ -663,6 +663,15 @@ fn reapply_windows_limits(shared: &Arc<Shared>) {
     }
 }
 
+/// Linux, as root through sudo: gives the new files in the data folder to
+/// the sudo user. Elsewhere it does nothing.
+fn hand_back(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    backend::hand_to_sudo_user(dir);
+    #[cfg(not(target_os = "linux"))]
+    let _ = dir;
+}
+
 /// Sends the saved blocks and limits to the Linux root helper.
 ///
 /// `start`: start the helper (pkexec asks for the password) when it does
@@ -740,6 +749,7 @@ impl Engine {
         let db = data_dir.join(DB_FILE);
         let store = Store::open(&db)
             .map_err(|e| format!("Cornwall could not open its database {}: {e}", db.display()))?;
+        hand_back(data_dir);
 
         let now = unix_now();
         // A damaged or unreadable setting falls back to all alerts on.
@@ -954,6 +964,7 @@ impl Engine {
                 self.shared.data_dir.display()
             ));
         }
+        hand_back(&self.shared.data_dir);
         let status = db.status();
         *write(&self.shared.geoip) = Some(db);
         *write(&self.shared.geoip_error) = None;
@@ -1071,6 +1082,7 @@ impl Engine {
                 self.shared.data_dir.display()
             ));
         }
+        hand_back(&self.shared.data_dir);
         let status = table.status();
         *write(&self.shared.vendors) = table;
         *write(&self.shared.vendors_error) = None;
@@ -1249,6 +1261,58 @@ impl Engine {
         }
     }
 
+    /// Removes every block and upload limit that Cornwall made, also rules
+    /// that its list does not know, and empties the list. Returns what was
+    /// removed, one item per line. Runs system tools (and on Linux asks for
+    /// the password): call it on a background thread.
+    pub fn remove_all_rules(&self) -> Result<Vec<String>, String> {
+        let _fw = lock(&self.shared.firewall);
+        #[cfg(not(target_os = "linux"))]
+        let _sh = lock(&self.shared.shaping);
+        let mut report = Vec::new();
+        // Linux: stop the helper first. It removes its own rules when its
+        // stdin closes; the clean-up then finds what an older helper left.
+        #[cfg(target_os = "linux")]
+        {
+            let client = lock(&self.shared.control).take();
+            if let Some(c) = client {
+                if c.stop(Duration::from_secs(15)) {
+                    report.push("The running helper: it removed its rules and stopped".to_string());
+                }
+            }
+        }
+        match crate::cleanup::remove_system_rules() {
+            Ok(removed) => report.extend(removed),
+            // Windows: the rules that are left still work, so the list
+            // stays as it is.
+            #[cfg(not(target_os = "linux"))]
+            Err(e) => return Err(e),
+            // Linux: the helper is stopped, so no rule works any more. The
+            // list must not say otherwise. Only leftovers of an older
+            // helper can remain.
+            #[cfg(target_os = "linux")]
+            Err(e) => {
+                let _ = lock(&self.shared.store).clear_blocks_and_limits();
+                *write(&self.shared.shaping_error) = None;
+                return Err(format!(
+                    "{e} Your blocks and upload limits are off, and Cornwall emptied its \
+                     list. Rules that an older helper left can remain. Click Remove all \
+                     Cornwall rules again to remove them."
+                ));
+            }
+        }
+        let (blocks, limits) = lock(&self.shared.store)
+            .clear_blocks_and_limits()
+            .map_err(|e| e.to_string())?;
+        if blocks + limits > 0 {
+            report.push(format!(
+                "Cornwall's list: {blocks} blocks and {limits} upload limits"
+            ));
+        }
+        *write(&self.shared.shaping_error) = None;
+        Ok(report)
+    }
+
     /// The saved upload limits, and the start error, if any.
     pub fn list_limits(&self) -> Result<LimitList, String> {
         let limits = lock(&self.shared.store)
@@ -1410,6 +1474,8 @@ impl Engine {
             let _ = tx.send(());
             let _ = thread.join();
         }
+        // The last minute was just written; WAL files may be new.
+        hand_back(&self.shared.data_dir);
         // Closing the pipe makes the helper remove its rules and end. While
         // a password dialog is open, the lock is busy; the pipe then closes
         // when the process ends, which has the same effect.

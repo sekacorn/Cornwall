@@ -12,6 +12,8 @@ use crate::model::Capabilities;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::hand_to_sudo_user;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]

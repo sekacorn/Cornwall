@@ -219,11 +219,26 @@ export function Firewall({
             does not allow this, the open connections stay until the app closes them. Restart the
             app to stop them.
           </p>
+          {caps.rules_user && (
+            <p>
+              Rules apply to: <strong>{caps.rules_user}</strong>
+            </p>
+          )}
+          <p className="muted">
+            A block or limit applies only to the programs of this user. The same program of another
+            user, or a program that runs as root, is not changed.
+          </p>
         </>
       ) : (
-        <p className="muted">
-          Windows can limit only the upload speed of an app. It cannot limit the download speed.
-        </p>
+        <>
+          <p className="muted">
+            Windows can limit only the upload speed of an app. It cannot limit the download speed.
+          </p>
+          <p className="muted">
+            Blocks this program for all users on this computer. An upload limit also applies to all
+            users.
+          </p>
+        </>
       )}
       {!caps.per_app_traffic ? (
         <p className="muted">

@@ -2,13 +2,19 @@ name: Release
 
 # Builds the portable executables when a version tag (v0.1.0, ...) is pushed,
 # then publishes them with SHA-256 checksums on a GitHub release.
-# A manual run (workflow_dispatch) only builds: the files stay as workflow
-# artifacts for a test, and nothing is published.
+# A manual run (workflow_dispatch) with dry_run (the default) only builds and
+# tests, on any branch: the files stay as workflow artifacts, and nothing is
+# published. A manual run on a tag with dry_run off publishes like a push.
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and test only. Publish nothing."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -106,6 +112,10 @@ jobs:
           mkdir dist
           cp "${{ matrix.binary }}" "dist/${{ matrix.asset }}"
 
+      # lipo joins the two builds, and that can leave a slice without a
+      # valid signature. Apple Silicon does not start an unsigned binary, so
+      # the file gets an ad-hoc signature (no Apple account, no notarization)
+      # and the job fails if the signature does not verify.
       # zip keeps the executable bit, so the binary runs after unzip.
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -114,6 +124,9 @@ jobs:
           lipo -info "${{ matrix.binary }}"
           cp "${{ matrix.binary }}" dist/Cornwall
           chmod +x dist/Cornwall
+          codesign --force --sign - dist/Cornwall
+          codesign --verify --strict --verbose=2 dist/Cornwall
+          codesign --display --verbose=2 dist/Cornwall
           (cd dist && zip -X "${{ matrix.asset }}" Cornwall && rm Cornwall)
 
       # Two files: the AppImage (main download) and the plain binary, which
@@ -128,6 +141,38 @@ jobs:
           chmod +x dist/*
           ls -l dist
 
+      # pkexec runs the root helper from the real .AppImage file, as Cornwall
+      # does. A polkit rule lets the runner user pass without a password. The
+      # script checks that the helper blocks curl of the runner user only,
+      # and that it removes everything when it stops.
+      # Ubuntu 22.04 has polkit 0.105 (package policykit-1, .pkla rules) and
+      # libfuse2; newer Ubuntu has the packages pkexec and polkitd (.rules
+      # files in JavaScript) and libfuse2t64. Both kinds of rule are written.
+      - name: Test the helper from the AppImage (pkexec)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y nftables
+          sudo apt-get install -y pkexec polkitd || sudo apt-get install -y policykit-1
+          sudo apt-get install -y libfuse2t64 || sudo apt-get install -y libfuse2
+          sudo mkdir -p /etc/polkit-1/rules.d /etc/polkit-1/localauthority/50-local.d
+          sudo tee /etc/polkit-1/rules.d/49-cornwall-ci.rules > /dev/null <<'EOF'
+          polkit.addRule(function (action, subject) {
+            if (action.id == "org.freedesktop.policykit.exec" && subject.user == "runner") {
+              return polkit.Result.YES;
+            }
+          });
+          EOF
+          sudo tee /etc/polkit-1/localauthority/50-local.d/49-cornwall-ci.pkla > /dev/null <<'EOF'
+          [Cornwall CI]
+          Identity=unix-user:runner
+          Action=org.freedesktop.policykit.exec
+          ResultAny=yes
+          ResultInactive=yes
+          ResultActive=yes
+          EOF
+          sudo systemctl restart polkit
+          bash scripts/ci-appimage-helper.sh "$PWD/dist/${{ matrix.asset }}.AppImage"
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -137,7 +182,7 @@ jobs:
   release:
     name: publish
     needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -175,7 +220,7 @@ jobs:
   homebrew:
     name: update Homebrew tap
     needs: release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -231,42 +276,16 @@ jobs:
           auth=$(printf 'x-access-token:%s' "${TAP_TOKEN}" | base64 -w0)
           git -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD:main
 
-  # Opens a pull request at microsoft/winget-pkgs for this version, from
-  # the fork sekacorn/winget-pkgs. Needs the secret WINGET_TOKEN: a classic
-  # token with the "public_repo" scope. It runs only when the secret is set
-  # and the package is already in winget (the first version was added by hand).
+  # Opens a pull request at microsoft/winget-pkgs for this version (see
+  # winget.yml, which you can also start by hand).
   winget:
     name: update winget
     needs: release
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: windows-latest
+    if: startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
     permissions:
       contents: read
-    steps:
-      - name: Check that winget can be updated
-        id: check
-        shell: bash
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -z "${WINGET_TOKEN}" ]; then
-            echo "::notice::WINGET_TOKEN is not set, so no winget pull request is made."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          elif ! gh api repos/microsoft/winget-pkgs/contents/manifests/s/Sekacorn/Cornwall > /dev/null 2>&1; then
-            echo "::notice::Sekacorn.Cornwall is not in winget yet, so no update pull request is made."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Pinned to the commit of tag v2, so a moved tag cannot run new code
-      # with the token.
-      - name: Open the winget pull request
-        if: steps.check.outputs.ready == 'true'
-        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
-        with:
-          identifier: Sekacorn.Cornwall
-          installers-regex: '^Cornwall-windows-x64\.exe$'
-          release-notes-url: https://github.com/sekacorn/Cornwall/releases/tag/${{ github.ref_name }}
-          token: ${{ secrets.WINGET_TOKEN }}
+    uses: ./.github/workflows/winget.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

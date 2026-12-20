@@ -249,6 +249,7 @@ pub fn start() -> Box<dyn TrafficSource> {
         shaping: elevated,
         notes: Vec::new(),
         info: Vec::new(),
+        rules_user: None,
     };
 
     let counters = Counters::new();

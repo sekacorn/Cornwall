@@ -76,7 +76,79 @@ export function Settings() {
       <NamesAndPlaces />
 
       <DeviceMakers />
+
+      <RemoveAllRules />
     </div>
+  );
+}
+
+/** Removes every Cornwall block and limit from the system, with a second click to confirm. */
+function RemoveAllRules() {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [removed, setRemoved] = useState<string[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    setRemoved(null);
+    try {
+      setRemoved(await api.removeAllRules());
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  };
+
+  return (
+    <>
+      <h2>Remove all Cornwall rules</h2>
+      <div className="settings-list">
+        <div className="setting">
+          <span>
+            <span className="muted">
+              Removes every block and upload limit that Cornwall made on this computer, also rules
+              that are not in the Block &amp; Limit tab (for example from another copy of Cornwall).
+              Then the list in the Block &amp; Limit tab is empty. On Windows, Cornwall must run as
+              administrator. On Linux, Cornwall asks for your password. You can also run{" "}
+              <code>Cornwall --cleanup</code> in a terminal.
+            </span>
+            {error && <span className="error">{error}</span>}
+            {removed && removed.length === 0 && (
+              <span>Cornwall found no rules to remove.</span>
+            )}
+            {removed && removed.length > 0 && (
+              <span>
+                Removed:
+                <ul>
+                  {removed.map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </span>
+            )}
+            <span className="settings-actions">
+              {asking ? (
+                <>
+                  <span>Remove all blocks and upload limits?</span>
+                  <button disabled={busy} onClick={() => void remove()}>
+                    {busy ? "Working…" : "Yes, remove all"}
+                  </button>
+                  <button disabled={busy} onClick={() => setAsking(false)}>
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button onClick={() => setAsking(true)}>Remove all Cornwall rules…</button>
+              )}
+            </span>
+          </span>
+        </div>
+      </div>
+    </>
   );
 }
 
@@ -157,9 +229,7 @@ function NamesAndPlaces() {
             ) : (
               <span className="muted">No GeoIP database.</span>
             )}
-            {geo?.loaded && geo.database_type?.toUpperCase().startsWith("DBIP") && (
-              <span className="muted">IP Geolocation by DB-IP (db-ip.com), license CC BY 4.0.</span>
-            )}
+            {geo?.loaded && geo.attribution && <span className="muted">{geo.attribution}</span>}
             {geo?.error && <span className="error">{geo.error}</span>}
             <span className="settings-actions">
               <button disabled={busy} onClick={() => void run(() => api.chooseGeoip())}>

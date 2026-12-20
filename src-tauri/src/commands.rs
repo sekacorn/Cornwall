@@ -130,6 +130,11 @@ pub async fn list_limits(state: State<'_, AppState>) -> Result<LimitList, String
 }
 
 #[tauri::command]
+pub async fn remove_all_rules(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    blocking(state, |e| e.remove_all_rules()).await
+}
+
+#[tauri::command]
 pub fn lookup_settings(state: State<'_, AppState>) -> Result<LookupSettings, String> {
     Ok(state.engine()?.lookup_settings())
 }

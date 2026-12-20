@@ -6,12 +6,19 @@
 //! SIGTERM, SIGINT or SIGHUP, it removes its nftables table, its tc qdiscs
 //! and its cgroups, and ends.
 //!
+//! The helper acts only on processes of the user who started Cornwall:
+//! pkexec gives that user in `PKEXEC_UID`. Without it, the helper does
+//! not start. Before it moves a process, it writes the cgroup the process
+//! came from to `/run/cornwall/state`, so a helper that was killed can be
+//! cleaned up later and the processes go back where they were.
+//!
 //! The helper never runs a shell. `nft` and `tc` start from absolute paths
 //! with `Command::args`; the nftables script goes in on stdin and holds
 //! only cgroup hashes and numbers, never a path.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,11 +27,12 @@ use std::time::Duration;
 
 use super::netlink::{self, ExecEvents};
 use super::{
-    cgroup_ancestors, cgroup_name, exe_path, is_own_qdisc, may_replace_qdisc, nft_script,
-    parse_apply_header, parse_default_ifaces, parse_ppid, parse_proc_cgroup, parse_root_qdisc,
-    parse_rule_line, parse_socket_inodes, reply_error, reply_ok, tc_delete, tc_setup, tc_show_root,
-    valid_iface, Rule, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, TCP_STATES_TO_CLOSE,
-    UDP_STATES_TO_CLOSE,
+    cgroup_ancestors, cgroup_name, encode_state, exe_path, is_own_qdisc, may_replace_qdisc,
+    nft_script, owned_by, parse_apply_header, parse_default_ifaces, parse_owner_uid, parse_ppid,
+    parse_proc_cgroup, parse_root_qdisc, parse_rule_line, parse_socket_inodes, parse_starttime,
+    parse_state, parse_status_uids, probe_script, reply_error, reply_ok, tc_delete, tc_setup,
+    tc_show_root, valid_iface, Rule, SavedState, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, NFT_TABLE,
+    NO_SOCKET_MATCH, STATE_DIR, STATE_FILE, TCP_STATES_TO_CLOSE, UDP_STATES_TO_CLOSE,
 };
 
 /// The cgroup2 root.
@@ -67,7 +75,14 @@ pub fn run_helper() -> i32 {
         let _ = out.write_all(reply_error("The Cornwall helper must run as root.").as_bytes());
         return 2;
     }
-    let mut h = match Helper::new() {
+    let owner = match parse_owner_uid(std::env::var("PKEXEC_UID").ok().as_deref()) {
+        Ok(uid) => uid,
+        Err(e) => {
+            let _ = out.write_all(reply_error(&e).as_bytes());
+            return 2;
+        }
+    };
+    let mut h = match Helper::new(owner) {
         Ok(h) => h,
         Err(e) => {
             let _ = out.write_all(reply_error(&e).as_bytes());
@@ -84,6 +99,10 @@ pub fn run_helper() -> i32 {
         }
     }
     h.clear_leftovers();
+    if let Err(e) = h.probe_socket_match() {
+        let _ = out.write_all(reply_error(&e).as_bytes());
+        return 1;
+    }
 
     let (tx, rx) = mpsc::channel::<Event>();
     let lines = tx.clone();
@@ -191,8 +210,11 @@ struct Helper {
     /// `/sys/fs/cgroup/cornwall`.
     dir: PathBuf,
     rules: Vec<Rule>,
-    /// The cgroup each moved process came from, to move it back.
-    origin: HashMap<u32, String>,
+    /// The user whose processes the helper may move.
+    owner: u32,
+    /// The start time of each moved process and the cgroup it came from,
+    /// to move it back. Also in [`STATE_FILE`].
+    origin: HashMap<u32, (u64, String)>,
     /// The first origin per Cornwall cgroup, for child processes that
     /// started inside it and so have no origin of their own.
     group_origin: HashMap<String, String>,
@@ -203,7 +225,7 @@ struct Helper {
 }
 
 impl Helper {
-    fn new() -> Result<Self, String> {
+    fn new(owner: u32) -> Result<Self, String> {
         if !Path::new(CGROUP_ROOT).join("cgroup.controllers").is_file() {
             return Err("Blocking apps on Linux needs cgroup v2 at /sys/fs/cgroup.".into());
         }
@@ -217,12 +239,38 @@ impl Helper {
             tc,
             dir: Path::new(CGROUP_ROOT).join(CGROUP_DIR),
             rules: Vec::new(),
+            owner,
             origin: HashMap::new(),
             group_origin: HashMap::new(),
             shaped: BTreeSet::new(),
             ticks: 0,
             own_pid: std::process::id(),
         })
+    }
+
+    /// Tests that the kernel can match a socket by its cgroup
+    /// (CONFIG_NFT_SOCKET, Linux 5.13 or later). The test rule is checked
+    /// with `nft -c` and is never applied. Not for the clean-up, which must
+    /// work on every kernel.
+    fn probe_socket_match(&self) -> Result<(), String> {
+        let made = !self.dir.is_dir();
+        if made {
+            std::fs::create_dir(&self.dir).map_err(|e| {
+                format!(
+                    "Cornwall could not make the cgroup {}: {e}",
+                    self.dir.display()
+                )
+            })?;
+        }
+        let result = run_input(
+            &self.nft,
+            &["-c".into(), "-f".into(), "-".into()],
+            &probe_script(),
+        );
+        if made {
+            let _ = std::fs::remove_dir(&self.dir);
+        }
+        result.map_err(|_| NO_SOCKET_MATCH.to_string())
     }
 
     /// Sets the rules. On an error, the old rules stay in effect.
@@ -272,9 +320,8 @@ impl Helper {
         }
         self.shape(&self.default_ifaces())?;
         let script = nft_script(&self.rules);
-        run_input(&self.nft, &["-f".into(), "-".into()], &script).map_err(|e| {
-            format!("nftables did not accept the rules: {e} Linux 5.13 or later is needed.")
-        })
+        run_input(&self.nft, &["-f".into(), "-".into()], &script)
+            .map_err(|e| format!("nftables did not accept the rules: {e}"))
     }
 
     /// The interfaces that need the qdisc: those with a default route, if
@@ -321,7 +368,8 @@ impl Helper {
         Ok(())
     }
 
-    fn unshape(&mut self, iface: &str) {
+    /// Takes Cornwall's qdisc off `iface`. Returns true if one was there.
+    fn unshape(&mut self, iface: &str) -> bool {
         let ours = run(&self.tc, &tc_show_root(iface))
             .ok()
             .and_then(|t| parse_root_qdisc(&t))
@@ -330,6 +378,7 @@ impl Helper {
             let _ = run(&self.tc, &tc_delete(iface));
         }
         self.shaped.remove(iface);
+        ours
     }
 
     /// Removes the cgroups that no rule uses. Their processes go back
@@ -350,21 +399,27 @@ impl Helper {
 
     /// Moves every process out of the cgroup `dir` and removes it. A new
     /// child can appear in the cgroup meanwhile, so it tries a few times.
-    fn release(&mut self, dir: &Path, fallback: &str) {
+    /// Returns how many processes it moved.
+    fn release(&mut self, dir: &Path, fallback: &str) -> usize {
+        let mut moved = 0;
         for _ in 0..5 {
             let procs = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
             for pid in procs.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
-                let back = self
-                    .origin
-                    .remove(&pid)
-                    .unwrap_or_else(|| fallback.to_string());
+                let back = match self.origin.remove(&pid) {
+                    // The same process, not a new one with a reused ID.
+                    Some((start, cg)) if start_time(pid) == Some(start) => cg,
+                    _ => fallback.to_string(),
+                };
                 move_back(pid, &back);
+                moved += 1;
             }
             if std::fs::remove_dir(dir).is_ok() {
-                return;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.save_state();
+        moved
     }
 
     /// Runs once a second between commands.
@@ -372,8 +427,12 @@ impl Helper {
         self.ticks += 1;
         self.sweep();
         if self.ticks.is_multiple_of(IFACE_CHECK_EVERY) {
+            let before = self.origin.len();
             self.origin
-                .retain(|pid, _| Path::new(&format!("/proc/{pid}")).exists());
+                .retain(|&pid, (start, _)| start_time(pid) == Some(*start));
+            if self.origin.len() != before {
+                self.save_state();
+            }
             let ifaces = self.default_ifaces();
             if ifaces != self.shaped {
                 // A new network (for example Wi-Fi to cable). A failure
@@ -386,6 +445,11 @@ impl Helper {
     /// The cgroup name and block flag of the rule for `pid`'s program.
     fn target(&self, pid: u32) -> Option<(String, bool)> {
         if pid <= 1 || pid == self.own_pid {
+            return None;
+        }
+        // Only the processes of the user who started Cornwall.
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        if !owned_by(parse_status_uids(&status)?, self.owner) {
             return None;
         }
         let link = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
@@ -412,12 +476,27 @@ impl Helper {
         if now == want {
             return false;
         }
-        if std::fs::write(self.dir.join(&name).join("cgroup.procs"), pid.to_string()).is_err() {
-            return false;
-        }
+        // Write down where the process comes from before it moves, so a
+        // helper that is killed in between can still move it back.
+        let mut recorded = false;
         if !now.starts_with(&format!("/{CGROUP_DIR}/")) {
-            self.group_origin.entry(name).or_insert_with(|| now.clone());
-            self.origin.entry(pid).or_insert(now);
+            let Some(start) = start_time(pid) else {
+                return false;
+            };
+            self.group_origin
+                .entry(name.clone())
+                .or_insert_with(|| now.clone());
+            if let std::collections::hash_map::Entry::Vacant(e) = self.origin.entry(pid) {
+                e.insert((start, now));
+                recorded = true;
+            }
+            self.save_state();
+        }
+        if std::fs::write(self.dir.join(&name).join("cgroup.procs"), pid.to_string()).is_err() {
+            if recorded {
+                self.origin.remove(&pid);
+            }
+            return false;
         }
         block
     }
@@ -456,24 +535,175 @@ impl Helper {
         }
         self.release_unused();
         let _ = std::fs::remove_dir(&self.dir);
+        remove_state();
     }
 
-    /// Removes what an earlier helper left after a crash. The original
-    /// cgroups of its processes are not known, so they go to the root.
-    fn clear_leftovers(&mut self) {
+    /// Removes what an earlier helper left, for example after `kill -9`.
+    /// Processes go back to the cgroups in [`STATE_FILE`]. A process
+    /// that is not in the file (or the file is missing or cannot be read)
+    /// goes to the cgroup of its parent process, or else to the root.
+    /// Returns what it removed, in words.
+    fn clear_leftovers(&mut self) -> Vec<String> {
+        let mut removed = Vec::new();
+        // Releasing the cgroups rewrites and then deletes the file, so
+        // check for it first.
+        let had_state = Path::new(STATE_FILE).exists();
+        let saved = load_state();
+        for (pid, start, cg) in saved.procs {
+            if start_time(pid) == Some(start) {
+                self.origin.insert(pid, (start, cg));
+            }
+        }
+        for (name, cg) in saved.groups {
+            self.group_origin.entry(name).or_insert(cg);
+        }
+
+        let table = [
+            "list".into(),
+            "table".into(),
+            "inet".into(),
+            NFT_TABLE.into(),
+        ];
+        if run(&self.nft, &table).is_ok() {
+            removed.push(format!("nftables table inet {NFT_TABLE}"));
+        }
         let _ = run_input(&self.nft, &["-f".into(), "-".into()], &nft_script(&[]));
         if let Ok(ifaces) = std::fs::read_dir("/sys/class/net") {
             for e in ifaces.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if valid_iface(&name) {
                     self.shaped.insert(name.clone());
-                    self.unshape(&name);
+                    if self.unshape(&name) {
+                        removed.push(format!("tc qdisc c0de: on {name}"));
+                    }
                 }
             }
         }
-        self.release_unused();
-        let _ = std::fs::remove_dir(&self.dir);
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !e.path().is_dir() {
+                    continue;
+                }
+                let fallback = self.group_origin.remove(&name);
+                let moved = self.release(&e.path(), fallback.as_deref().unwrap_or("/"));
+                removed.push(format!(
+                    "cgroup {CGROUP_DIR}/{name} ({moved} processes moved back)"
+                ));
+            }
+        }
+        if std::fs::remove_dir(&self.dir).is_ok() {
+            removed.push(format!("cgroup {CGROUP_DIR}"));
+        }
+        self.origin.clear();
+        self.group_origin.clear();
+        if had_state {
+            removed.push(format!("state file {STATE_FILE}"));
+        }
+        remove_state();
+        removed
     }
+
+    /// Writes [`STATE_FILE`] from the origin maps. A failure is not fatal:
+    /// a later clean-up then uses the parent process or the root.
+    fn save_state(&self) {
+        let state = SavedState {
+            procs: self
+                .origin
+                .iter()
+                .map(|(&pid, (start, cg))| (pid, *start, cg.clone()))
+                .collect(),
+            groups: self
+                .group_origin
+                .iter()
+                .map(|(n, cg)| (n.clone(), cg.clone()))
+                .collect(),
+        };
+        if state.procs.is_empty() && state.groups.is_empty() {
+            remove_state();
+            return;
+        }
+        let _ = write_state(&encode_state(&state));
+    }
+}
+
+/// `Cornwall --cleanup-system`, as root: removes every Cornwall rule that
+/// a helper left and prints one line per removed item. Run it while no
+/// helper runs. Returns the exit code.
+pub fn cleanup_system() -> i32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("The Cornwall clean-up must run as root.");
+        return 2;
+    }
+    // The owner does not matter here: a clean-up moves processes out only.
+    let mut h = match Helper::new(0) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    for line in h.clear_leftovers() {
+        println!("{line}");
+    }
+    0
+}
+
+/// The start time of `pid`, if it runs.
+fn start_time(pid: u32) -> Option<u64> {
+    parse_starttime(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+}
+
+/// The state file, or an empty state if it is missing, cannot be read or
+/// is not a plain file of root with mode 0600 in a root-only folder.
+fn load_state() -> SavedState {
+    let safe = |p: &str, dir: bool| {
+        std::fs::symlink_metadata(p).is_ok_and(|m| {
+            m.uid() == 0
+                && m.permissions().mode() & 0o077 == 0
+                && if dir { m.is_dir() } else { m.is_file() }
+        })
+    };
+    if !safe(STATE_DIR, true) || !safe(STATE_FILE, false) {
+        return SavedState::default();
+    }
+    std::fs::read_to_string(STATE_FILE)
+        .map(|t| parse_state(&t))
+        .unwrap_or_default()
+}
+
+/// Writes the state file through a new file and a rename, so a reader
+/// never sees half a file. The folder is 0700 and the file 0600.
+fn write_state(text: &str) -> std::io::Result<()> {
+    let dir = Path::new(STATE_DIR);
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() && m.uid() == 0 => {}
+        Ok(_) => {
+            return Err(std::io::Error::other(
+                "/run/cornwall is not a folder of root",
+            ))
+        }
+        Err(_) => std::fs::DirBuilder::new().mode(0o700).create(dir)?,
+    }
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    let tmp = dir.join("state.new");
+    let _ = std::fs::remove_file(&tmp);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, STATE_FILE)
+}
+
+fn remove_state() {
+    let _ = std::fs::remove_file(STATE_FILE);
+    let _ = std::fs::remove_file(Path::new(STATE_DIR).join("state.new"));
+    let _ = std::fs::remove_dir(STATE_DIR);
 }
 
 /// Moves `pid` to the cgroup `path`. systemd removes a scope when it is
@@ -677,7 +907,8 @@ mod tests {
         assert_eq!(unsafe { libc::geteuid() }, 0, "run this test as root");
         assert!(fetch_ok(), "curl must work before the test");
         let path = curl().to_string_lossy().into_owned();
-        let mut h = Helper::new().expect("cgroup v2, nft and tc are present");
+        // The test runs as root, so its curl processes belong to root.
+        let mut h = Helper::new(0).expect("cgroup v2, nft and tc are present");
         h.clear_leftovers();
         let events = ExecEvents::open(1).expect("process events need root");
 
@@ -686,6 +917,14 @@ mod tests {
             .spawn()
             .expect("curl starts");
         std::thread::sleep(Duration::from_secs(3));
+        let cgroup_of = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/cgroup"))
+                .ok()
+                .and_then(|t| parse_proc_cgroup(&t))
+                .unwrap_or_default()
+        };
+        let home = cgroup_of(running.id());
+        assert!(!home.is_empty(), "curl has a cgroup");
 
         // First a limit: the download moves into the cgroup and goes on.
         h.apply(vec![Rule {
@@ -709,6 +948,33 @@ mod tests {
             running.try_wait().expect("curl state").is_none(),
             "a limit must not stop the download"
         );
+
+        // The state file has the cgroup curl came from, and only root can
+        // read it.
+        let meta = std::fs::metadata(STATE_FILE).expect("the state file exists");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        let dir_meta = std::fs::metadata(STATE_DIR).expect("the state folder exists");
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let state = load_state();
+        assert!(
+            state
+                .procs
+                .iter()
+                .any(|(pid, _, cg)| *pid == running.id() && *cg == home),
+            "{state:?}"
+        );
+
+        // A helper that was killed leaves its rules. The next one moves
+        // curl back to its own cgroup, from the state file.
+        let mut next = Helper::new(0).expect("a second helper");
+        let report = next.clear_leftovers();
+        assert!(
+            report.iter().any(|l| l.contains("nftables table")),
+            "{report:?}"
+        );
+        assert_eq!(cgroup_of(running.id()), home, "{report:?}");
+        assert!(!Path::new(STATE_FILE).exists());
+        assert!(nft_table(&h).is_none());
 
         // Then a block of the same program.
         h.apply(vec![Rule {
@@ -734,6 +1000,29 @@ mod tests {
             !fetch_while_watched(&mut h, &events),
             "a new curl must fail"
         );
+
+        // The same program of another user (nobody) is not touched.
+        let mut other = Command::new(find_tool("setpriv").expect("setpriv is needed"))
+            .args(["--reuid=65534", "--regid=65534", "--clear-groups"])
+            .arg(curl())
+            .args(["-sS", "-o", "/dev/null", "-L", "--limit-rate", "100k"])
+            .args(["-m", "20", BIG])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("curl starts as nobody");
+        std::thread::sleep(Duration::from_secs(2));
+        h.sweep();
+        assert!(
+            !cgroup_of(other.id()).starts_with(&format!("/{CGROUP_DIR}/")),
+            "a process of another user must stay where it is"
+        );
+        assert!(
+            other.try_wait().expect("curl state").is_none(),
+            "the download of another user goes on"
+        );
+        let _ = other.kill();
+        let _ = other.wait();
 
         // Limit instead of block: the qdisc and the priority rule appear.
         h.apply(vec![Rule {

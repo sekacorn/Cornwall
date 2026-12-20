@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::helper::find_tool;
-use super::{encode_apply, parse_reply, Rule, HELPER_ARG};
+use super::{encode_apply, owner_when_root, parse_reply, Rule, CLEANUP_SYSTEM_ARG, HELPER_ARG};
 
 /// Longest wait for the first answer: the user types the password.
 const FIRST_WAIT: Duration = Duration::from_secs(300);
@@ -72,6 +72,59 @@ pub fn available() -> Result<(), String> {
     Ok(())
 }
 
+/// The user whose programs the rules change. Without root, the user who
+/// runs Cornwall (pkexec gives the helper this user). As root, see
+/// [`owner_when_root`].
+pub fn rules_owner_uid() -> u32 {
+    if crate::backend::is_root() {
+        owner_when_root(
+            std::env::var("SUDO_UID").ok().as_deref(),
+            std::env::var("PKEXEC_UID").ok().as_deref(),
+        )
+    } else {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        unsafe { libc::getuid() }
+    }
+}
+
+/// A user account, from the system's user database.
+pub struct UserEntry {
+    pub name: String,
+    pub gid: u32,
+    pub home: PathBuf,
+}
+
+/// The account of `uid`, or `None` if the system does not know it.
+pub fn user_entry(uid: u32) -> Option<UserEntry> {
+    use std::ffi::{CStr, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    // SAFETY: passwd is a plain C struct; all zero is a valid value.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut result: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every pointer points to memory that lives for the call, and
+    // buf.len() is the size of buf.
+    let rc = unsafe { libc::getpwuid_r(uid, &mut pwd, buf.as_mut_ptr(), buf.len(), &mut result) };
+    if rc != 0 || result.is_null() || pwd.pw_name.is_null() || pwd.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: on success, pw_name and pw_dir point to NUL-terminated
+    // strings in buf, which is still alive.
+    let (name, dir) = unsafe { (CStr::from_ptr(pwd.pw_name), CStr::from_ptr(pwd.pw_dir)) };
+    Some(UserEntry {
+        name: name.to_string_lossy().into_owned(),
+        gid: pwd.pw_gid,
+        home: PathBuf::from(OsStr::from_bytes(dir.to_bytes())),
+    })
+}
+
+/// The name of `uid` for the UI, or "user <uid>".
+pub fn owner_name(uid: u32) -> String {
+    user_entry(uid)
+        .map(|u| u.name)
+        .unwrap_or_else(|| format!("user {uid}"))
+}
+
 /// The program to start as the helper.
 fn helper_program() -> Result<PathBuf, String> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
@@ -99,7 +152,11 @@ impl Client {
         available()?;
         let program = helper_program()?;
         let mut cmd = if crate::backend::is_root() {
-            Command::new(&program)
+            // pkexec sets PKEXEC_UID. Without pkexec, Cornwall itself runs
+            // as root and chooses the user: see rules_owner_uid.
+            let mut c = Command::new(&program);
+            c.env("PKEXEC_UID", rules_owner_uid().to_string());
+            c
         } else {
             let pkexec = find_tool("pkexec").ok_or("pkexec is missing.")?;
             let mut c = Command::new(pkexec);
@@ -161,6 +218,15 @@ impl Client {
             stderr,
             answered: false,
         })
+    }
+
+    /// Closes stdin, so the helper removes its rules and ends, and waits up
+    /// to `limit` for that. Returns true if it ended.
+    pub fn stop(mut self, limit: Duration) -> bool {
+        drop(self.stdin.take());
+        self.child
+            .as_mut()
+            .is_some_and(|c| wait_code(c, limit).is_some() || matches!(c.try_wait(), Ok(Some(_))))
     }
 
     /// The helper is still running.
@@ -245,6 +311,47 @@ impl Client {
             None => base,
         }
     }
+}
+
+/// Runs `Cornwall --cleanup-system` as root (pkexec asks for the
+/// password) and returns what it removed, one item per line.
+pub fn cleanup_system() -> Result<Vec<String>, String> {
+    let program = helper_program()?;
+    let mut cmd = if crate::backend::is_root() {
+        Command::new(&program)
+    } else {
+        let pkexec = find_tool("pkexec").ok_or(
+            "Cornwall needs pkexec to remove its rules. Install the package polkit (or pkexec).",
+        )?;
+        let mut c = Command::new(pkexec);
+        c.arg(&program);
+        c
+    };
+    let out = cmd
+        .arg(CLEANUP_SYSTEM_ARG)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Cornwall could not start its clean-up: {e}"))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect());
+    }
+    let detail = String::from_utf8_lossy(&out.stderr)
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| format!(" Details: {}", l.trim()))
+        .unwrap_or_default();
+    Err(match out.status.code() {
+        Some(126) | Some(127) => {
+            format!("Cornwall did not get the password, so it removed no rules.{detail}")
+        }
+        Some(c) => format!("The Cornwall clean-up stopped (exit code {c}).{detail}"),
+        None => format!("The Cornwall clean-up stopped.{detail}"),
+    })
 }
 
 /// The exit code, if the process ends within `limit`.

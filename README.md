@@ -49,7 +49,7 @@ Thus, a portable app cannot block apps on macOS.
 
 ## Download
 
-1. Go to the [Releases](https://github.com/sekacorn/cornwall/releases) page.
+1. Go to the [Releases](https://github.com/sekacorn/Cornwall/releases) page.
 2. Download the file for your computer:
    - Windows (64-bit Intel or AMD): `Cornwall-windows-x64.exe`
    - macOS (Apple silicon or Intel): `Cornwall-macos-universal.zip`
@@ -181,7 +181,7 @@ Ubuntu 22.04 and later, Fedora and most GNOME desktops have this library.
 On other systems, install the package `libwebkit2gtk-4.1-0` (Debian and Ubuntu) or `webkit2gtk4.1` (Fedora).
 
 Cornwall does not need root rights on Linux.
-Do not start Cornwall with `sudo`, because the window then runs as root.
+You do not need `sudo`. If you start Cornwall with `sudo`, the window runs as root and Cornwall shows a message about this.
 Blocks and upload limits ask for your password when Cornwall needs them (see [Block and limit apps on Linux](#block-and-limit-apps-on-linux)).
 
 ### How Cornwall reads traffic per app on Linux
@@ -216,8 +216,15 @@ The helper does these steps:
 3. To limit the upload speed, it adds a queue with a speed limit (`tc`, HTB) to each network interface that has a default route.
 4. It closes the open connections of a blocked app, because a connection keeps the group in which it opened.
 
+The helper changes only the processes of your user account.
+The same program of another user, or a program that runs as root (for example with `sudo`), is not blocked or limited.
+The **Block & Limit** tab shows the user: "Rules apply to: <user>".
+If you start Cornwall with `sudo`, the rules apply to the user who typed `sudo`.
+
 The blocks and limits work only while Cornwall runs.
 When you close Cornwall, the helper removes its rules, its queues and its groups.
+If the helper is stopped by force, the next helper removes the old rules when it starts.
+You can also remove them with **Remove all Cornwall rules** in **Settings**, or with `Cornwall --cleanup`.
 The next time that Cornwall starts with saved blocks or limits, Linux asks for your password again.
 If you do not give the password, the blocks and limits stay off until you block or limit an app again.
 
@@ -226,6 +233,9 @@ These are the limits:
 - You need Linux 5.13 or later, cgroup v2, and the programs `nft` (package `nftables`), `tc` (package `iproute2`) and `pkexec` (package `polkit` or `pkexec`).
   Ubuntu 22.04 and later and Fedora 36 and later have all of them.
   If one is missing, Cornwall shows which one in the Block & Limit tab.
+- The kernel must have the nftables socket match (`CONFIG_NFT_SOCKET`).
+  Cornwall tests this when the helper starts.
+  WSL kernels do not have it. On WSL, blocks and limits are off, but monitoring works.
 - A block or limit also covers the programs that the app starts.
 - A limit applies only to the connections that the app opens after you set it.
 - Some Linux kernels do not let Cornwall close the open connections.
@@ -256,7 +266,32 @@ These are the limits:
   On Linux, a block works only while Cornwall runs (see [Block and limit apps on Linux](#block-and-limit-apps-on-linux)).
   To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
   Click **Remove limit** to remove a limit.
+  On Windows, a block or limit applies to the program for all user accounts on the computer.
+  On Linux, it applies only to your user account.
 - **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab. Add the IEEE list for the **Maker** column of the Devices tab.
+  Click **Remove all Cornwall rules…** to remove every block and upload limit (see [Remove all Cornwall rules](#remove-all-cornwall-rules)).
+
+### Remove all Cornwall rules
+
+Use this when rules stay after a crash, or before you delete Cornwall.
+Cornwall removes every block and upload limit that it made, also rules that are not in its list (for example from another copy of Cornwall).
+Then it empties the list in the **Block & Limit** tab and shows each item that it removed.
+
+To use the app:
+
+1. Open **Settings**.
+2. Click **Remove all Cornwall rules…**.
+3. Click **Yes, remove all**.
+
+To use a terminal:
+
+- Windows: open a terminal as administrator and run `Cornwall-windows-x64.exe --cleanup`.
+- Linux: run `./Cornwall-linux-x64.AppImage --cleanup`. Linux asks for your password.
+  With `sudo`, Cornwall removes the rules as root, then empties the saved list as the user who typed `sudo`.
+  Close Cornwall first, so that its helper does not set the rules again.
+
+On Windows, Cornwall must run as administrator.
+On macOS, Cornwall makes no rules.
 
 ### Upload limits
 
@@ -289,7 +324,8 @@ Cornwall does not look up addresses on your local network.
   Cornwall copies the file into its data folder as `geoip.mmdb`. Thus, the file moves with the data folder.
   Cornwall reads the file on your computer only.
   To stop showing places, click **Remove**.
-  If you use a DB-IP file, Settings shows the credit that its license requires.
+  Settings shows the credit that the license of the file requires (DB-IP or MaxMind GeoLite2).
+  Cornwall finds the type of the file in the file itself.
   Download a new file every month, because addresses move between networks.
 
 ### Device makers
@@ -351,9 +387,8 @@ Cornwall keeps the traffic history for 90 days.
 
 ## Delete all data
 
-1. On Windows, unblock all apps first. Open the **Block & Limit** tab and click **Unblock** for each app.
+1. On Windows, remove all rules first (see [Remove all Cornwall rules](#remove-all-cornwall-rules)).
    If you do not do this step, the firewall rules stay after you delete the data.
-   Also click **Remove limit** for each app, or restart Windows. A restart removes all upload limits.
 2. Stop Cornwall: right-click the tray icon and click **Quit**.
 3. Delete the folder `cornwall-data` next to the executable.
 4. Delete the operating system data folder if it exists (see the list above).
@@ -446,8 +481,11 @@ npm --prefix ui run build
    ```
 
 The `Release` workflow builds the executables for Windows, macOS and Linux.
-To build them without a release, start the `Release` workflow by hand on GitHub (**Actions**, **Release**, **Run workflow**).
-A run by hand publishes nothing. The files stay as workflow artifacts.
+It also signs the macOS file with an ad-hoc signature, and it tests the Linux helper from the AppImage with pkexec.
+To build and test them without a release, start the `Release` workflow by hand on GitHub (**Actions**, **Release**, **Run workflow**).
+Select a branch and keep **dry_run** selected.
+A dry run publishes nothing. The files stay as workflow artifacts.
+You can also start a dry run with `gh workflow run release.yml --ref <branch>`.
 
 After the release, the workflow also updates the package managers:
 
@@ -465,6 +503,12 @@ If a secret is not set, the workflow skips that step and shows a note.
 | `WINGET_TOKEN` | Classic personal access token | Scope **public_repo** |
 
 The winget step also needs the fork `sekacorn/winget-pkgs`, and the package must already be in winget.
+If a Cornwall pull request is already open at `microsoft/winget-pkgs`, the winget step stops and shows its number.
+Close that pull request or wait until it is merged. Then submit the version again.
+
+To submit a version to winget by hand, start the `winget` workflow (**Actions**, **winget**, **Run workflow**).
+Type the version, for example `0.4.0`, or keep `latest` for the latest release.
+You can also run `gh workflow run winget.yml -f version=0.4.0`.
 Give each token an expiry date. Make a new token before the old one expires.
 It then publishes them with `SHA256SUMS.txt` on the Releases page.
 The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
@@ -476,10 +520,15 @@ The workflow stops if the tag and the version in `tauri.conf.json` are not the s
 | `crates/cornwall-core/` | The engine. It has no Tauri dependency. |
 | `src-tauri/` | The Tauri 2 desktop app. |
 | `ui/` | The React and TypeScript user interface. |
-| `scripts/` | Helper scripts. `gen-icons.mjs` makes the placeholder icons. |
+| `scripts/` | Helper scripts. `gen-icons.mjs` makes the placeholder icons. `ci-appimage-helper.sh` tests the Linux helper in the release workflow. |
 | `packaging/` | The Homebrew formula template that the release workflow uses. |
 
 To make the icons again, run `npm run icons`.
+
+## Security
+
+To report a security problem, see [SECURITY.md](SECURITY.md).
+That file also tells what Cornwall does with administrator rights and root rights.
 
 ## License
 

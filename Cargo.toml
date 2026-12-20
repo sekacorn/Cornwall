@@ -7,7 +7,7 @@ version = "0.3.0"
 edition = "2021"
 authors = ["Sekacorn"]
 license = "Apache-2.0"
-repository = "https://github.com/sekacorn/cornwall"
+repository = "https://github.com/sekacorn/Cornwall"
 
 [profile.release]
 opt-level = "s"

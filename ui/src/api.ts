@@ -29,6 +29,8 @@ export interface Capabilities {
   notes: string[];
   /** Fixed facts about this version; shown less prominently. */
   info: string[];
+  /** Linux: the user whose programs a block or limit changes. */
+  rules_user?: string | null;
 }
 
 export interface Snapshot {
@@ -64,6 +66,7 @@ export interface LookupSettings {
 export interface GeoIpStatus {
   loaded: boolean;
   database_type: string | null;
+  attribution: string | null;
   /** Unix seconds. */
   built: number | null;
   error: string | null;
@@ -162,6 +165,7 @@ export const api = {
   limitApp: (path: string, upBps: number) => call<SpeedLimit>("limit_app", { path, upBps }),
   unlimitApp: (path: string) => call<void>("unlimit_app", { path }),
   listLimits: () => call<LimitList>("list_limits"),
+  removeAllRules: () => call<string[]>("remove_all_rules"),
   relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
   ownExe: () => call<string | null>("own_exe"),
   lookupSettings: () => call<LookupSettings>("lookup_settings"),

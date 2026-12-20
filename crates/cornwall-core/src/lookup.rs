@@ -56,6 +56,8 @@ pub struct GeoIpStatus {
     pub database_type: Option<String>,
     /// When the file was made, in Unix seconds.
     pub built: Option<i64>,
+    /// The credit that the license of the database requires, if any.
+    pub attribution: Option<String>,
     /// Why the file in the data folder could not be read, if it could not.
     pub error: Option<String>,
 }
@@ -118,6 +120,25 @@ pub fn place_label(city: Option<&str>, country: Option<&str>, iso: Option<&str>)
         (None, Some(k)) => Some(k.to_string()),
         (Some(c), None) => Some(c.to_string()),
         (None, None) => None,
+    }
+}
+
+/// The credit that the license of a free GeoIP database requires, from
+/// the database type in the file's metadata. DB-IP Lite files (type
+/// `DBIP-...`) use CC BY 4.0, and MaxMind GeoLite2 files (type
+/// `GeoLite2-...`) use the GeoLite2 license; both ask for a credit. Other
+/// databases, for example the paid GeoIP2, get none.
+pub fn attribution(database_type: &str) -> Option<&'static str> {
+    let t = database_type.trim().to_ascii_lowercase();
+    if t.starts_with("dbip") || t.starts_with("db-ip") {
+        Some("IP Geolocation by DB-IP (https://db-ip.com), license CC BY 4.0.")
+    } else if t.starts_with("geolite2") {
+        Some(
+            "This product includes GeoLite2 data created by MaxMind, \
+             available from https://www.maxmind.com.",
+        )
+    } else {
+        None
     }
 }
 
@@ -270,6 +291,7 @@ impl GeoDb {
             loaded: true,
             database_type: Some(m.database_type.clone()),
             built: i64::try_from(m.build_epoch).ok(),
+            attribution: attribution(&m.database_type).map(str::to_string),
             error: None,
         }
     }
@@ -389,6 +411,24 @@ mod tests {
             assert!(is_place_database(t), "{t}");
         }
         assert!(!is_place_database("GeoLite2-ASN"));
+    }
+
+    #[test]
+    fn attribution_follows_the_database_type() {
+        let dbip = attribution("DBIP-Country-Lite").expect("DB-IP credit");
+        assert!(
+            dbip.contains("DB-IP") && dbip.contains("CC BY 4.0"),
+            "{dbip}"
+        );
+        assert_eq!(attribution("DBIP-City-Lite"), Some(dbip));
+        let maxmind = attribution("GeoLite2-City").expect("MaxMind credit");
+        assert!(
+            maxmind.contains("GeoLite2") && maxmind.contains("MaxMind"),
+            "{maxmind}"
+        );
+        assert_eq!(attribution(" geolite2-country "), Some(maxmind));
+        assert_eq!(attribution("GeoIP2-City"), None);
+        assert_eq!(attribution(""), None);
     }
 
     #[test]

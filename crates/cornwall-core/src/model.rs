@@ -54,6 +54,9 @@ pub struct Capabilities {
     /// less prominently than `notes`.
     #[serde(default)]
     pub info: Vec<String>,
+    /// Linux: the user whose programs a block or limit changes.
+    #[serde(default)]
+    pub rules_user: Option<String>,
 }
 
 impl Capabilities {
@@ -67,6 +70,7 @@ impl Capabilities {
             shaping: false,
             notes: vec![note.into()],
             info: Vec::new(),
+            rules_user: None,
         }
     }
 }
