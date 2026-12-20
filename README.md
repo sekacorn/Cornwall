@@ -1,13 +1,27 @@
 # Cornwall
 
 Cornwall is a portable network monitor for Windows, macOS and Linux.
-You run one executable. You do not install anything.
+You run one executable. You do not have to install anything.
 
 ![The Cornwall Dashboard: download and upload speed, a graph of the last 5 minutes and the traffic of each app](docs/screenshots/dashboard.png)
 
 ![The Cornwall Connections tab: the open connections of each app, with protocol, addresses and state](docs/screenshots/connections.png)
 
 *Note: In these screenshots, app names and network addresses are blurred to protect private data.*
+
+Contents:
+
+- [Features per operating system](#features-per-operating-system)
+- [Download](#download)
+- [First run on Windows](#first-run-on-windows)
+- [First run on macOS](#first-run-on-macos)
+- [First run on Linux](#first-run-on-linux)
+- [Use Cornwall](#use-cornwall)
+- [Where Cornwall keeps its data](#where-cornwall-keeps-its-data)
+- [Delete all data](#delete-all-data)
+- [Build from source](#build-from-source)
+- [Security](#security)
+- [License](#license)
 
 Cornwall shows:
 
@@ -18,7 +32,7 @@ Cornwall shows:
 - Your data use in the current month, compared to your data cap.
 - Alerts for a new device, a new app and your data cap.
 
-On Windows, Cornwall can also block the network traffic of an app and limit the upload speed of an app.
+On Windows and Linux, Cornwall can also block the network traffic of an app and limit the upload speed of an app.
 
 Cornwall does not send your data to the internet.
 The LAN scan is the only time that Cornwall sends data on its own.
@@ -41,6 +55,9 @@ If you turn on host names in Settings, Cornwall also sends remote addresses to y
 | Upload speed limit per app | Yes, as administrator | No | Yes, with your password |
 | Download speed limit per app | No | No | No |
 | Tray icon (menu bar on macOS) | Yes | Yes | Yes, if the desktop shows tray icons |
+
+Linux is tested on Ubuntu 24.04 (CI and WSL2).
+Please report problems on other distributions.
 
 On macOS, Cornwall only monitors.
 To block an app on macOS, a program needs a signed network extension.
@@ -101,8 +118,6 @@ If Cornwall does not start, install the runtime:
 
 - Run `winget install Microsoft.EdgeWebView2Runtime`, or
 - Download the Evergreen installer from [Microsoft](https://developer.microsoft.com/microsoft-edge/webview2/).
-
-If you install Cornwall with winget, winget installs the runtime when it is missing.
 
 ## First run on macOS
 
@@ -182,6 +197,11 @@ If the AppImage does not start and the message is about FUSE, start it with this
 ```
 ./Cornwall-linux-x64.AppImage --appimage-extract-and-run
 ```
+
+You can also install the FUSE 2 library. Then the AppImage starts normally:
+
+- Ubuntu 24.04 and later: `sudo apt install libfuse2t64`
+- Older Debian and Ubuntu versions: `sudo apt install libfuse2`
 
 The file `Cornwall-linux-x64` is smaller, but it uses the WebKitGTK 4.1 library of your system.
 Ubuntu 22.04 and later, Fedora and most GNOME desktops have this library.
@@ -386,7 +406,7 @@ If Cornwall cannot write to that folder, it uses the data folder of the operatin
 - macOS: `~/Library/Application Support/io.github.sekacorn.cornwall`
 - Linux: `~/.local/share/io.github.sekacorn.cornwall`
 
-If you installed Cornwall with Homebrew or winget, Cornwall always uses the data folder of the operating system.
+If you installed Cornwall with Homebrew, Cornwall always uses the data folder of the operating system.
 The package manager replaces the program folder when it updates Cornwall. Thus, the data does not go there.
 
 The data folder contains one SQLite database, `cornwall.db`.
@@ -396,6 +416,7 @@ Cornwall keeps the traffic history for 90 days.
 
 1. On Windows, remove all rules first (see [Remove all Cornwall rules](#remove-all-cornwall-rules)).
    If you do not do this step, the firewall rules stay after you delete the data.
+   Windows removes upload limits when it restarts.
 2. Stop Cornwall: right-click the tray icon and click **Quit**.
 3. Delete the folder `cornwall-data` next to the executable.
 4. Delete the operating system data folder if it exists (see the list above).
@@ -488,6 +509,8 @@ npm --prefix ui run build
    ```
 
 The `Release` workflow builds the executables for Windows, macOS and Linux.
+It then publishes them with `SHA256SUMS.txt` on the Releases page.
+The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
 It also signs the macOS file with an ad-hoc signature, and it tests the Linux helper from the AppImage with pkexec.
 To build and test them without a release, start the `Release` workflow by hand on GitHub (**Actions**, **Release**, **Run workflow**).
 Select a branch and keep **dry_run** selected.
@@ -517,8 +540,6 @@ To submit a version to winget by hand, start the `winget` workflow (**Actions**,
 Type the version, for example `0.4.0`, or keep `latest` for the latest release.
 You can also run `gh workflow run winget.yml -f version=0.4.0`.
 Give each token an expiry date. Make a new token before the old one expires.
-It then publishes them with `SHA256SUMS.txt` on the Releases page.
-The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
 
 ### Project layout
 
