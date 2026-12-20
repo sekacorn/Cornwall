@@ -389,6 +389,14 @@ pub fn parse_socket_inodes(links: &[String]) -> Vec<u32> {
         .collect()
 }
 
+/// The parent process ID in a `/proc/<pid>/stat` text. The program name
+/// is in parentheses and can hold spaces and `)`, so the fields are read
+/// after the last `)`: state, then the parent ID.
+pub fn parse_ppid(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// `path` and then each parent cgroup up to the root, `/`.
 pub fn cgroup_ancestors(path: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -793,6 +801,10 @@ mod tests {
             vec!["/a/b/c", "/a/b", "/a", "/"]
         );
         assert_eq!(cgroup_ancestors("/"), vec!["/"]);
+        assert_eq!(parse_ppid("1234 (firefox) S 987 1234 1234 0 -1"), Some(987));
+        assert_eq!(parse_ppid("55 (a b) c)) R 2 55 55"), Some(2));
+        assert_eq!(parse_ppid("junk"), None);
+        assert_eq!(parse_ppid("1 (x) S"), None);
     }
 
     fn msg(kind: u16, body: &[u8]) -> Vec<u8> {

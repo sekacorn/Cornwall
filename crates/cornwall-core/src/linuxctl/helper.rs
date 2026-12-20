@@ -21,9 +21,10 @@ use std::time::Duration;
 use super::netlink::{self, ExecEvents};
 use super::{
     cgroup_ancestors, cgroup_name, exe_path, is_own_qdisc, may_replace_qdisc, nft_script,
-    parse_apply_header, parse_default_ifaces, parse_proc_cgroup, parse_root_qdisc, parse_rule_line,
-    parse_socket_inodes, reply_error, reply_ok, tc_delete, tc_setup, tc_show_root, valid_iface,
-    Rule, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, TCP_STATES_TO_CLOSE, UDP_STATES_TO_CLOSE,
+    parse_apply_header, parse_default_ifaces, parse_ppid, parse_proc_cgroup, parse_root_qdisc,
+    parse_rule_line, parse_socket_inodes, reply_error, reply_ok, tc_delete, tc_setup, tc_show_root,
+    valid_iface, Rule, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, TCP_STATES_TO_CLOSE,
+    UDP_STATES_TO_CLOSE,
 };
 
 /// The cgroup2 root.
@@ -226,6 +227,15 @@ impl Helper {
 
     /// Sets the rules. On an error, the old rules stay in effect.
     fn apply(&mut self, rules: Vec<Rule>) -> Result<(), String> {
+        // Programs that were not blocked before. Their processes can be in
+        // their cgroup already (they had a limit), with connections that
+        // still belong to the cgroup they came from.
+        let newly_blocked: Vec<String> = rules
+            .iter()
+            .filter(|r| r.block)
+            .filter(|r| !self.rules.iter().any(|o| o.block && o.path == r.path))
+            .map(|r| cgroup_name(&r.path))
+            .collect();
         let old = std::mem::replace(&mut self.rules, rules);
         if let Err(e) = self.enforce() {
             self.rules = old;
@@ -235,6 +245,19 @@ impl Helper {
         }
         self.release_unused();
         self.sweep();
+        let members: Vec<u32> = newly_blocked
+            .iter()
+            .flat_map(|name| {
+                std::fs::read_to_string(self.dir.join(name).join("cgroup.procs"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|l| l.trim().parse::<u32>().ok())
+                    .collect::<Vec<u32>>()
+            })
+            .collect();
+        if !members.is_empty() {
+            close_sockets(&members);
+        }
         Ok(())
     }
 
@@ -453,10 +476,17 @@ impl Helper {
     }
 }
 
-/// Moves `pid` to the cgroup `path`, or to the nearest parent that takes
-/// it. systemd removes an empty scope, so the old cgroup can be gone.
+/// Moves `pid` to the cgroup `path`. systemd removes a scope when it is
+/// empty, so the old cgroup can be gone. Then the process goes to the
+/// cgroup of its nearest parent process outside Cornwall's cgroups (for
+/// example the desktop session), and only after that to a parent cgroup.
+/// A parent cgroup with controllers turned on refuses processes, so that
+/// way often ends at the root.
 fn move_back(pid: u32, path: &str) {
-    for p in cgroup_ancestors(path) {
+    let mut tries = vec![path.to_string()];
+    tries.extend(parent_process_cgroup(pid));
+    tries.extend(cgroup_ancestors(path).into_iter().skip(1));
+    for p in tries {
         let procs = Path::new(CGROUP_ROOT)
             .join(p.trim_start_matches('/'))
             .join("cgroup.procs");
@@ -464,6 +494,27 @@ fn move_back(pid: u32, path: &str) {
             return;
         }
     }
+}
+
+/// The cgroup of the nearest parent process of `pid` that is not in one of
+/// Cornwall's cgroups.
+fn parent_process_cgroup(pid: u32) -> Option<String> {
+    let mut p = pid;
+    // A chain of parents is short; the limit stops a loop on odd data.
+    for _ in 0..32 {
+        let stat = std::fs::read_to_string(format!("/proc/{p}/stat")).ok()?;
+        p = parse_ppid(&stat)?;
+        if p <= 1 {
+            return None;
+        }
+        let cg = std::fs::read_to_string(format!("/proc/{p}/cgroup"))
+            .ok()
+            .and_then(|t| parse_proc_cgroup(&t))?;
+        if !cg.starts_with(&format!("/{CGROUP_DIR}/")) && cg != "/" {
+            return Some(cg);
+        }
+    }
+    None
 }
 
 /// Closes the open connections of `pids`, because a socket keeps the
@@ -636,6 +687,20 @@ mod tests {
             .expect("curl starts");
         std::thread::sleep(Duration::from_secs(3));
 
+        // First a limit: the download moves into the cgroup and goes on.
+        h.apply(vec![Rule {
+            path: path.clone(),
+            block: false,
+            up_bps: Some(10_000_000),
+        }])
+        .expect("the limit is accepted");
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(
+            running.try_wait().expect("curl state").is_none(),
+            "a limit must not stop the download"
+        );
+
+        // Then a block of the same program.
         h.apply(vec![Rule {
             path: path.clone(),
             block: true,
