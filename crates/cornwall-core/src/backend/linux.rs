@@ -26,8 +26,108 @@ const NOTE_CONTROL: &str = "On Linux, blocks and upload limits work only while C
 const NOTE_TCP_ONLY: &str = "On Linux, Cornwall counts the TCP traffic of each app. UDP \
      traffic (for example QUIC in browsers, calls and games) shows only in the total speed. A \
      connection that opens and closes within one second can be missed.";
+const NOTE_NO_SUDO: &str = "You don't need sudo. Cornwall asks for your password only \
+     when a rule needs it.";
 const NOTE_OWN_APPS: &str = "Cornwall sees the traffic of your own programs only. The \
      traffic of system services and of other users shows only in the total speed.";
+
+/// When Cornwall runs as root through sudo, gives the files in `dir` that
+/// root owns to the user in `SUDO_UID`, so that Cornwall can use them
+/// again when that user starts it without sudo. Only for a data folder in
+/// that user's home folder, or the folder next to the program. Only `dir`
+/// and the files directly in it; no link is followed. The folder is opened
+/// once without following links, and every change is made relative to
+/// that open folder, so a folder that is swapped for a link meanwhile
+/// changes nothing outside it.
+pub(crate) fn hand_to_sudo_user(dir: &std::path::Path) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    if !super::is_root() {
+        return;
+    }
+    let Ok(uid) = crate::linuxctl::parse_owner_uid(std::env::var("SUDO_UID").ok().as_deref())
+    else {
+        return;
+    };
+    let Some(user) = crate::linuxctl::client::user_entry(uid) else {
+        return;
+    };
+    if uid == 0 {
+        return;
+    }
+    let portable = crate::datadir::exe_dir().map(|d| d.join(crate::datadir::PORTABLE_DIR));
+    if !(dir.starts_with(&user.home) || portable.as_deref() == Some(dir)) {
+        return;
+    }
+    let Ok(path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: path is a valid NUL-terminated string. The result is checked
+    // before it is wrapped in an OwnedFd, which closes it.
+    let raw = unsafe {
+        libc::open(
+            path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if raw < 0 {
+        return;
+    }
+    // SAFETY: raw is an open descriptor that nothing else owns.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let stat_of = |name: Option<&CString>| -> Option<libc::stat> {
+        // SAFETY: stat is a plain C struct; all zero is a valid value.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is open, the name is NUL-terminated, st lives for the call.
+        let rc = unsafe {
+            match name {
+                None => libc::fstat(fd.as_raw_fd(), &mut st),
+                Some(n) => libc::fstatat(
+                    fd.as_raw_fd(),
+                    n.as_ptr(),
+                    &mut st,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ),
+            }
+        };
+        (rc == 0).then_some(st)
+    };
+    let Some(st) = stat_of(None) else {
+        return;
+    };
+    if st.st_uid != 0 && st.st_uid != uid {
+        return;
+    }
+    if st.st_uid == 0 {
+        // SAFETY: fd is open; the IDs are plain numbers.
+        unsafe { libc::fchown(fd.as_raw_fd(), uid, user.gid) };
+    }
+    // The open folder, not the path: /proc/self/fd/<n> names it.
+    let Ok(entries) = std::fs::read_dir(format!("/proc/self/fd/{}", fd.as_raw_fd())) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let Ok(name) = CString::new(e.file_name().as_bytes()) else {
+            continue;
+        };
+        let Some(st) = stat_of(Some(&name)) else {
+            continue;
+        };
+        if st.st_mode & libc::S_IFMT == libc::S_IFREG && st.st_uid == 0 {
+            // SAFETY: fd is open, the name is NUL-terminated and has no
+            // slash (it comes from the folder list); links are not followed.
+            unsafe {
+                libc::fchownat(
+                    fd.as_raw_fd(),
+                    name.as_ptr(),
+                    uid,
+                    user.gid,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+        }
+    }
+}
 
 struct LinuxSource {
     caps: Capabilities,
@@ -245,7 +345,13 @@ pub fn start() -> Box<dyn TrafficSource> {
         shaping: control.is_ok(),
         notes: Vec::new(),
         info: vec![NOTE_TCP_ONLY.into()],
+        rules_user: Some(crate::linuxctl::client::owner_name(
+            crate::linuxctl::client::rules_owner_uid(),
+        )),
     };
+    if root {
+        caps.notes.push(NOTE_NO_SUDO.into());
+    }
     match control {
         Ok(()) => caps.info.insert(0, NOTE_CONTROL.into()),
         Err(e) => caps.notes.push(e),

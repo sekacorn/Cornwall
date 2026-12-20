@@ -29,6 +29,8 @@ export interface Capabilities {
   notes: string[];
   /** Fixed facts about this version; shown less prominently. */
   info: string[];
+  /** Linux: the user whose programs a block or limit changes. */
+  rules_user?: string | null;
 }
 
 export interface Snapshot {

@@ -663,6 +663,15 @@ fn reapply_windows_limits(shared: &Arc<Shared>) {
     }
 }
 
+/// Linux, as root through sudo: gives the new files in the data folder to
+/// the sudo user. Elsewhere it does nothing.
+fn hand_back(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    backend::hand_to_sudo_user(dir);
+    #[cfg(not(target_os = "linux"))]
+    let _ = dir;
+}
+
 /// Sends the saved blocks and limits to the Linux root helper.
 ///
 /// `start`: start the helper (pkexec asks for the password) when it does
@@ -740,6 +749,7 @@ impl Engine {
         let db = data_dir.join(DB_FILE);
         let store = Store::open(&db)
             .map_err(|e| format!("Cornwall could not open its database {}: {e}", db.display()))?;
+        hand_back(data_dir);
 
         let now = unix_now();
         // A damaged or unreadable setting falls back to all alerts on.
@@ -954,6 +964,7 @@ impl Engine {
                 self.shared.data_dir.display()
             ));
         }
+        hand_back(&self.shared.data_dir);
         let status = db.status();
         *write(&self.shared.geoip) = Some(db);
         *write(&self.shared.geoip_error) = None;
@@ -1071,6 +1082,7 @@ impl Engine {
                 self.shared.data_dir.display()
             ));
         }
+        hand_back(&self.shared.data_dir);
         let status = table.status();
         *write(&self.shared.vendors) = table;
         *write(&self.shared.vendors_error) = None;
@@ -1462,6 +1474,8 @@ impl Engine {
             let _ = tx.send(());
             let _ = thread.join();
         }
+        // The last minute was just written; WAL files may be new.
+        hand_back(&self.shared.data_dir);
         // Closing the pipe makes the helper remove its rules and end. While
         // a password dialog is open, the lock is busy; the pipe then closes
         // when the process ends, which has the same effect.

@@ -51,6 +51,11 @@ const DEFAULT_CLASS: u32 = 1;
 pub const MAX_RULES: usize = 4096;
 /// The argument for the root part of `Cornwall --cleanup`.
 pub const CLEANUP_SYSTEM_ARG: &str = "--cleanup-system";
+/// The folder for the helper's state: root only (0700), in `/run`, so a
+/// restart clears it, as it clears the rules.
+pub const STATE_DIR: &str = "/run/cornwall";
+/// The original cgroup of each process that the helper moved (0600).
+pub const STATE_FILE: &str = "/run/cornwall/state";
 /// The rate of the default class: high enough to never limit.
 const DEFAULT_RATE: &str = "100gbit";
 
@@ -195,6 +200,25 @@ pub fn limit_classes(rules: &[Rule]) -> Vec<(String, u64, u32)> {
 /// The nftables script that replaces Cornwall's table with the rules. With
 /// no rule, it only removes the table. Loopback traffic is never touched,
 /// so a blocked app can still talk to programs on the same computer.
+/// The error when the kernel cannot match a socket by its cgroup.
+pub const NO_SOCKET_MATCH: &str = "This kernel has no nftables socket match \
+     (CONFIG_NFT_SOCKET), so blocks and limits are off. WSL kernels do not have it. \
+     Monitoring still works.";
+
+/// A table with one rule that uses the socket cgroupv2 match. The helper
+/// loads it in check mode (`nft -c`): the kernel tests the rule, and
+/// nothing is applied. Needs the folder `cornwall` in the cgroup root.
+pub fn probe_script() -> String {
+    format!(
+        "table inet {NFT_TABLE}_probe {{\n\
+         \tchain output {{\n\
+         \t\ttype filter hook output priority filter; policy accept;\n\
+         \t\tsocket cgroupv2 level 1 \"{CGROUP_DIR}\" accept\n\
+         \t}}\n\
+         }}\n"
+    )
+}
+
 pub fn nft_script(rules: &[Rule]) -> String {
     // Make the table if it is missing, so the delete never fails.
     let mut s = format!("table inet {NFT_TABLE}\ndelete table inet {NFT_TABLE}\n");
@@ -421,6 +445,118 @@ pub fn parse_owner_uid(value: Option<&str>) -> Result<u32, String> {
     }
 }
 
+/// The user whose programs the rules change when the Cornwall window runs
+/// as root: the user in `SUDO_UID` (Cornwall started with sudo), else in
+/// `PKEXEC_UID` (started with pkexec), else root (0). A missing or invalid
+/// value is skipped.
+pub fn owner_when_root(sudo_uid: Option<&str>, pkexec_uid: Option<&str>) -> u32 {
+    parse_owner_uid(sudo_uid)
+        .or_else(|_| parse_owner_uid(pkexec_uid))
+        .unwrap_or(0)
+}
+
+/// The real and the effective user ID in a `/proc/<pid>/status` text.
+pub fn parse_status_uids(status: &str) -> Option<(u32, u32)> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    let mut f = line.split_whitespace();
+    let real = f.next()?.parse().ok()?;
+    let effective = f.next()?.parse().ok()?;
+    Some((real, effective))
+}
+
+/// `true` if the helper may act on a process with these user IDs: both
+/// must be the user who started Cornwall. A set-user-ID program that the
+/// user starts (effective ID root) and processes of other users stay out.
+pub fn owned_by(uids: (u32, u32), owner: u32) -> bool {
+    uids.0 == owner && uids.1 == owner
+}
+
+/// The start time of a process (clock ticks after boot), field 22 of a
+/// `/proc/<pid>/stat` text. Linux reuses process IDs; the ID and the start
+/// time together name one process.
+pub fn parse_starttime(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    // After the name, field 3 (the state) is the first, so field 22 is the 20th.
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+// ---- The helper's state file ----
+
+/// What the helper must know to move processes back after it stopped
+/// without a clean-up (for example `kill -9`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SavedState {
+    /// Process ID, start time and the cgroup the process came from.
+    pub procs: Vec<(u32, u64, String)>,
+    /// Cornwall cgroup name and the cgroup of its first process. Child
+    /// processes that started inside a Cornwall cgroup go there.
+    pub groups: Vec<(String, String)>,
+}
+
+/// One line per entry: `p<TAB>pid<TAB>start<TAB>cgroup` and
+/// `g<TAB>name<TAB>cgroup`. Entries that [`parse_state`] would refuse are
+/// left out.
+pub fn encode_state(state: &SavedState) -> String {
+    let mut out = String::new();
+    for (pid, start, cg) in &state.procs {
+        if valid_origin(cg) {
+            out.push_str(&format!("p\t{pid}\t{start}\t{cg}\n"));
+        }
+    }
+    for (name, cg) in &state.groups {
+        if valid_cgroup_name(name) && valid_origin(cg) {
+            out.push_str(&format!("g\t{name}\t{cg}\n"));
+        }
+    }
+    out
+}
+
+/// Reads a state file. Damaged lines are skipped: a process without an
+/// entry gets the old way back (see the helper).
+pub fn parse_state(text: &str) -> SavedState {
+    let mut state = SavedState::default();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        match f.as_slice() {
+            ["p", pid, start, cg] if valid_origin(cg) => {
+                if let (Ok(pid), Ok(start)) = (pid.parse::<u32>(), start.parse::<u64>()) {
+                    if pid > 1 {
+                        state.procs.push((pid, start, cg.to_string()));
+                    }
+                }
+            }
+            ["g", name, cg] if valid_cgroup_name(name) && valid_origin(cg) => {
+                state.groups.push((name.to_string(), cg.to_string()));
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
+/// `true` for a cgroup that a process may go back to: an absolute path
+/// below `/sys/fs/cgroup` with no `.` or `..` part and no control
+/// character, and not one of Cornwall's cgroups.
+pub fn valid_origin(path: &str) -> bool {
+    let cornwall = format!("/{CGROUP_DIR}");
+    path.starts_with('/')
+        && path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && !path[1..].split('/').any(|p| p == "." || p == "..")
+        && !path.contains("//")
+        && path != cornwall
+        && !path.starts_with(&format!("{cornwall}/"))
+}
+
+/// `true` for a name that [`cgroup_name`] makes: `p` and 16 hex digits.
+pub fn valid_cgroup_name(name: &str) -> bool {
+    name.len() == 17
+        && name.starts_with('p')
+        && name[1..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// `path` and then each parent cgroup up to the root, `/`.
 pub fn cgroup_ancestors(path: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -631,6 +767,96 @@ mod tests {
         assert!(parse_owner_uid(Some("abc")).is_err());
     }
 
+    #[test]
+    fn root_window_picks_the_sudo_user_first() {
+        assert_eq!(owner_when_root(Some("1000"), Some("1001")), 1000);
+        assert_eq!(owner_when_root(None, Some("1001")), 1001);
+        assert_eq!(owner_when_root(Some("x"), Some("1001")), 1001);
+        assert_eq!(owner_when_root(Some(""), None), 0);
+        assert_eq!(owner_when_root(None, None), 0);
+    }
+
+    #[test]
+    fn status_uids_and_ownership() {
+        let status = "Name:\tcurl\nUmask:\t0022\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\n";
+        assert_eq!(parse_status_uids(status), Some((1000, 1000)));
+        assert!(owned_by((1000, 1000), 1000));
+        // Another user, and a set-user-ID program the user started.
+        assert!(!owned_by((1001, 1001), 1000));
+        assert!(!owned_by((1000, 0), 1000));
+        assert!(!owned_by((0, 1000), 1000));
+        assert_eq!(parse_status_uids("Name:\tx\n"), None);
+        assert_eq!(parse_status_uids("Uid:\t1000\n"), None);
+    }
+
+    #[test]
+    fn starttime_is_field_22() {
+        let mut fields: Vec<String> = (3..=30).map(|n| n.to_string()).collect();
+        fields[0] = "S".into();
+        let stat = format!("4242 (a ) b) {}", fields.join(" "));
+        assert_eq!(parse_starttime(&stat), Some(22));
+        assert_eq!(parse_starttime("1 (x) S 0 1"), None);
+        assert_eq!(parse_starttime("junk"), None);
+    }
+
+    #[test]
+    fn state_round_trips_and_skips_damage() {
+        let state = SavedState {
+            procs: vec![
+                (
+                    1234,
+                    99,
+                    "/user.slice/user-1000.slice/session-2.scope".into(),
+                ),
+                (55, 7, "/".into()),
+            ],
+            groups: vec![("p0123456789abcdef".into(), "/app.slice".into())],
+        };
+        assert_eq!(parse_state(&encode_state(&state)), state);
+
+        let text = "p\t1234\t99\t/a.scope\n\
+                    p\tx\t1\t/a\n\
+                    p\t1\t1\t/init\n\
+                    p\t9\t1\t/cornwall/p0123456789abcdef\n\
+                    p\t9\t1\t/a/../b\n\
+                    p\t9\t1\trelative\n\
+                    g\tP0123456789ABCDEF\t/a\n\
+                    g\tp0123456789abcdef\t/b\n\
+                    q\twhat\n\
+                    p\t9\t1\t/a\textra\n";
+        let got = parse_state(text);
+        assert_eq!(got.procs, vec![(1234, 99, "/a.scope".to_string())]);
+        assert_eq!(
+            got.groups,
+            vec![("p0123456789abcdef".to_string(), "/b".to_string())]
+        );
+        assert_eq!(parse_state(""), SavedState::default());
+    }
+
+    #[test]
+    fn origins_stay_outside_cornwall() {
+        assert!(valid_origin("/"));
+        assert!(valid_origin(
+            "/user.slice/user-1000.slice/app.slice/a b.scope"
+        ));
+        assert!(valid_origin("/cornwallx"));
+        for bad in [
+            "",
+            "user.slice",
+            "/cornwall",
+            "/cornwall/p0",
+            "/a/./b",
+            "/a/..",
+            "/a//b",
+            "/a\nb",
+        ] {
+            assert!(!valid_origin(bad), "{bad:?}");
+        }
+        assert!(valid_cgroup_name(&cgroup_name("/usr/bin/curl")));
+        assert!(!valid_cgroup_name("p0123"));
+        assert!(!valid_cgroup_name("../../etc"));
+    }
+
     fn rule(path: &str, block: bool, up: Option<u64>) -> Rule {
         Rule {
             path: path.into(),
@@ -721,6 +947,15 @@ mod tests {
         assert_ne!(n, cgroup_name("/usr/bin/Curl"));
         // Pinned: a change would orphan the cgroups of a running helper.
         assert_eq!(cgroup_name(""), "pcbf29ce484222325");
+    }
+
+    #[test]
+    fn probe_uses_the_socket_match_in_its_own_table() {
+        let s = probe_script();
+        assert!(s.starts_with("table inet cornwall_probe {\n"));
+        assert!(s.contains("socket cgroupv2 level 1 \"cornwall\" accept"));
+        assert!(!s.contains("delete"));
+        assert!(NO_SOCKET_MATCH.contains("CONFIG_NFT_SOCKET"));
     }
 
     #[test]

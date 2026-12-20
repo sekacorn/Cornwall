@@ -82,6 +82,7 @@ pub fn start() -> Box<dyn TrafficSource> {
         shaping: false,
         notes: Vec::new(),
         info: vec![NOTE_MONITOR_ONLY.into()],
+        rules_user: None,
     };
 
     let counters = Counters::new();

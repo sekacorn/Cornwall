@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::helper::find_tool;
-use super::{encode_apply, parse_reply, Rule, CLEANUP_SYSTEM_ARG, HELPER_ARG};
+use super::{encode_apply, owner_when_root, parse_reply, Rule, CLEANUP_SYSTEM_ARG, HELPER_ARG};
 
 /// Longest wait for the first answer: the user types the password.
 const FIRST_WAIT: Duration = Duration::from_secs(300);
@@ -72,6 +72,21 @@ pub fn available() -> Result<(), String> {
     Ok(())
 }
 
+/// The user whose programs the rules change. Without root, the user who
+/// runs Cornwall (pkexec gives the helper this user). As root, see
+/// [`owner_when_root`].
+pub fn rules_owner_uid() -> u32 {
+    if crate::backend::is_root() {
+        owner_when_root(
+            std::env::var("SUDO_UID").ok().as_deref(),
+            std::env::var("PKEXEC_UID").ok().as_deref(),
+        )
+    } else {
+        // SAFETY: getuid has no preconditions and cannot fail.
+        unsafe { libc::getuid() }
+    }
+}
+
 /// A user account, from the system's user database.
 pub struct UserEntry {
     pub name: String,
@@ -103,6 +118,13 @@ pub fn user_entry(uid: u32) -> Option<UserEntry> {
     })
 }
 
+/// The name of `uid` for the UI, or "user <uid>".
+pub fn owner_name(uid: u32) -> String {
+    user_entry(uid)
+        .map(|u| u.name)
+        .unwrap_or_else(|| format!("user {uid}"))
+}
+
 /// The program to start as the helper.
 fn helper_program() -> Result<PathBuf, String> {
     if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
@@ -130,7 +152,11 @@ impl Client {
         available()?;
         let program = helper_program()?;
         let mut cmd = if crate::backend::is_root() {
-            Command::new(&program)
+            // pkexec sets PKEXEC_UID. Without pkexec, Cornwall itself runs
+            // as root and chooses the user: see rules_owner_uid.
+            let mut c = Command::new(&program);
+            c.env("PKEXEC_UID", rules_owner_uid().to_string());
+            c
         } else {
             let pkexec = find_tool("pkexec").ok_or("pkexec is missing.")?;
             let mut c = Command::new(pkexec);
