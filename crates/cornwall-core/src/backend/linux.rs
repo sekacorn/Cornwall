@@ -376,12 +376,23 @@ mod tests {
     }
 
     #[test]
-    fn start_is_monitor_only() {
+    fn start_reports_blocks_and_limits_as_the_system_allows() {
         let src = start();
         let c = src.capabilities();
         assert_eq!(c.platform, "linux");
-        assert!(!c.firewall && !c.shaping);
-        assert!(c.info.iter().any(|n| n.contains("not available on Linux")));
         assert!(!src.counters().is_absolute());
+        match crate::linuxctl::client::available() {
+            Ok(()) => {
+                assert!(c.firewall && c.shaping);
+                assert!(c
+                    .info
+                    .iter()
+                    .any(|n| n.contains("only while Cornwall runs")));
+            }
+            Err(why) => {
+                assert!(!c.firewall && !c.shaping);
+                assert!(c.notes.contains(&why), "{:?}", c.notes);
+            }
+        }
     }
 }
