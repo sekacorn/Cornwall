@@ -532,6 +532,8 @@ If a secret is not set, the workflow skips that step and shows a note.
 | `HOMEBREW_TAP_TOKEN` | Fine-grained personal access token | Repository `sekacorn/homebrew-tap` only, **Contents: Read and write** |
 | `WINGET_TOKEN` | Classic personal access token | Scope **public_repo** |
 
+Give each token an expiry date. Make a new token before the old one expires.
+
 The winget step also needs the fork `sekacorn/winget-pkgs`, and the package must already be in winget.
 If a Cornwall pull request is already open at `microsoft/winget-pkgs`, the winget step stops and shows its number.
 Close that pull request or wait until it is merged. Then submit the version again.
@@ -539,7 +541,6 @@ Close that pull request or wait until it is merged. Then submit the version agai
 To submit a version to winget by hand, start the `winget` workflow (**Actions**, **winget**, **Run workflow**).
 Type the version, for example `0.4.0`, or keep `latest` for the latest release.
 You can also run `gh workflow run winget.yml -f version=0.4.0`.
-Give each token an expiry date. Make a new token before the old one expires.
 
 ### Project layout
 
