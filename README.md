@@ -411,6 +411,24 @@ npm --prefix ui run build
 The `Release` workflow builds the executables for Windows, macOS and Linux.
 To build them without a release, start the `Release` workflow by hand on GitHub (**Actions**, **Release**, **Run workflow**).
 A run by hand publishes nothing. The files stay as workflow artifacts.
+
+After the release, the workflow also updates the package managers:
+
+- **Homebrew**: it writes the new version and checksums into `Formula/cornwall.rb` in [sekacorn/homebrew-tap](https://github.com/sekacorn/homebrew-tap).
+  The formula comes from `packaging/homebrew/cornwall.rb.in`. Change that file, not the formula in the tap.
+- **winget**: it opens a pull request at `microsoft/winget-pkgs` for the new version.
+  A Microsoft moderator must approve it.
+
+Each step needs a token, saved as a repository secret (**Settings**, **Secrets and variables**, **Actions**).
+If a secret is not set, the workflow skips that step and shows a note.
+
+| Secret | Token type | Access |
+|---|---|---|
+| `HOMEBREW_TAP_TOKEN` | Fine-grained personal access token | Repository `sekacorn/homebrew-tap` only, **Contents: Read and write** |
+| `WINGET_TOKEN` | Classic personal access token | Scope **public_repo** |
+
+The winget step also needs the fork `sekacorn/winget-pkgs`, and the package must already be in winget.
+Give each token an expiry date. Make a new token before the old one expires.
 It then publishes them with `SHA256SUMS.txt` on the Releases page.
 The workflow stops if the tag and the version in `tauri.conf.json` are not the same.
 
@@ -422,6 +440,7 @@ The workflow stops if the tag and the version in `tauri.conf.json` are not the s
 | `src-tauri/` | The Tauri 2 desktop app. |
 | `ui/` | The React and TypeScript user interface. |
 | `scripts/` | Helper scripts. `gen-icons.mjs` makes the placeholder icons. |
+| `packaging/` | The Homebrew formula template that the release workflow uses. |
 
 To make the icons again, run `npm run icons`.
 
