@@ -218,6 +218,8 @@ The helper does these steps:
 
 The blocks and limits work only while Cornwall runs.
 When you close Cornwall, the helper removes its rules, its queues and its groups.
+If the helper is stopped by force, the next helper removes the old rules when it starts.
+You can also remove them with **Remove all Cornwall rules** in **Settings**, or with `Cornwall --cleanup`.
 The next time that Cornwall starts with saved blocks or limits, Linux asks for your password again.
 If you do not give the password, the blocks and limits stay off until you block or limit an app again.
 
@@ -257,6 +259,29 @@ These are the limits:
   To limit the upload speed of an app, select a value in **Upload limit**, then click **Limit upload** next to the app.
   Click **Remove limit** to remove a limit.
 - **Settings**: turn each alert on or off. Turn on host names and places for the Connections tab. Add the IEEE list for the **Maker** column of the Devices tab.
+  Click **Remove all Cornwall rules…** to remove every block and upload limit (see [Remove all Cornwall rules](#remove-all-cornwall-rules)).
+
+### Remove all Cornwall rules
+
+Use this when rules stay after a crash, or before you delete Cornwall.
+Cornwall removes every block and upload limit that it made, also rules that are not in its list (for example from another copy of Cornwall).
+Then it empties the list in the **Block & Limit** tab and shows each item that it removed.
+
+To use the app:
+
+1. Open **Settings**.
+2. Click **Remove all Cornwall rules…**.
+3. Click **Yes, remove all**.
+
+To use a terminal:
+
+- Windows: open a terminal as administrator and run `Cornwall-windows-x64.exe --cleanup`.
+- Linux: run `./Cornwall-linux-x64.AppImage --cleanup`. Linux asks for your password.
+  With `sudo`, Cornwall removes the rules as root, then empties the saved list as the user who typed `sudo`.
+  Close Cornwall first, so that its helper does not set the rules again.
+
+On Windows, Cornwall must run as administrator.
+On macOS, Cornwall makes no rules.
 
 ### Upload limits
 
@@ -351,9 +376,8 @@ Cornwall keeps the traffic history for 90 days.
 
 ## Delete all data
 
-1. On Windows, unblock all apps first. Open the **Block & Limit** tab and click **Unblock** for each app.
+1. On Windows, remove all rules first (see [Remove all Cornwall rules](#remove-all-cornwall-rules)).
    If you do not do this step, the firewall rules stay after you delete the data.
-   Also click **Remove limit** for each app, or restart Windows. A restart removes all upload limits.
 2. Stop Cornwall: right-click the tray icon and click **Quit**.
 3. Delete the folder `cornwall-data` next to the executable.
 4. Delete the operating system data folder if it exists (see the list above).

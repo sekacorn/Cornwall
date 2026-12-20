@@ -31,7 +31,7 @@ mod helper;
 mod netlink;
 
 #[cfg(target_os = "linux")]
-pub use helper::run_helper;
+pub use helper::{cleanup_system, run_helper};
 
 use std::collections::BTreeMap;
 
@@ -49,6 +49,8 @@ pub const QDISC_MAJOR: u32 = 0xc0de;
 const DEFAULT_CLASS: u32 = 1;
 /// Most rules in one `apply`. More would not fit the HTB class numbers.
 pub const MAX_RULES: usize = 4096;
+/// The argument for the root part of `Cornwall --cleanup`.
+pub const CLEANUP_SYSTEM_ARG: &str = "--cleanup-system";
 /// The rate of the default class: high enough to never limit.
 const DEFAULT_RATE: &str = "100gbit";
 
@@ -397,6 +399,28 @@ pub fn parse_ppid(stat: &str) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+// ---- Who the helper acts for ----
+
+/// The user ID in `PKEXEC_UID`. pkexec sets it to the user who started
+/// Cornwall, and a user cannot change it. A missing or odd value is an
+/// error, so the helper does not start ("fail closed").
+pub fn parse_owner_uid(value: Option<&str>) -> Result<u32, String> {
+    let bad = || {
+        "The Cornwall helper did not get the user who started Cornwall (PKEXEC_UID), \
+         so it does not start."
+            .to_string()
+    };
+    let v = value.ok_or_else(bad)?;
+    if v.is_empty() || v.len() > 10 || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    match v.parse::<u32>() {
+        // (uid_t)-1 is "no user", not a user.
+        Ok(uid) if uid != u32::MAX => Ok(uid),
+        _ => Err(bad()),
+    }
+}
+
 /// `path` and then each parent cgroup up to the root, `/`.
 pub fn cgroup_ancestors(path: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -586,6 +610,26 @@ pub fn parse_exec_events(buf: &[u8]) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_uid_fails_closed() {
+        assert_eq!(parse_owner_uid(Some("1000")), Ok(1000));
+        assert_eq!(parse_owner_uid(Some("0")), Ok(0));
+        for bad in [
+            None,
+            Some(""),
+            Some("-1"),
+            Some("+5"),
+            Some(" 1000"),
+            Some("1000 "),
+        ] {
+            assert!(parse_owner_uid(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_owner_uid(Some("4294967295")).is_err());
+        assert!(parse_owner_uid(Some("4294967296")).is_err());
+        assert!(parse_owner_uid(Some("12345678901")).is_err());
+        assert!(parse_owner_uid(Some("abc")).is_err());
+    }
 
     fn rule(path: &str, block: bool, up: Option<u64>) -> Rule {
         Rule {

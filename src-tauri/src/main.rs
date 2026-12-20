@@ -1,6 +1,7 @@
 // Hide the console window in Windows release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cleanup;
 mod commands;
 
 use std::sync::Arc;
@@ -134,6 +135,14 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some(cornwall_core::linuxctl::HELPER_ARG) {
         std::process::exit(cornwall_core::linuxctl::run_helper());
     }
+    // The root part of `--cleanup` on Linux, started with pkexec.
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some(cornwall_core::linuxctl::CLEANUP_SYSTEM_ARG) {
+        std::process::exit(cornwall_core::linuxctl::cleanup_system());
+    }
+    if std::env::args().nth(1).as_deref() == Some(cleanup::ARG) {
+        std::process::exit(cleanup::run());
+    }
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -183,6 +192,7 @@ fn main() {
             commands::limit_app,
             commands::unlimit_app,
             commands::list_limits,
+            commands::remove_all_rules,
             commands::lookup_settings,
             commands::set_lookup_settings,
             commands::geoip_status,

@@ -466,6 +466,15 @@ impl Store {
             > 0)
     }
 
+    /// Removes every saved block and limit. Returns how many of each.
+    pub fn clear_blocks_and_limits(&mut self) -> Result<(usize, usize)> {
+        let t = self.conn.transaction()?;
+        let blocks = t.execute("DELETE FROM blocks", [])?;
+        let limits = t.execute("DELETE FROM limits", [])?;
+        t.commit()?;
+        Ok((blocks, limits))
+    }
+
     /// All upload limits, oldest first.
     pub fn limits(&self) -> Result<Vec<SpeedLimit>> {
         let mut stmt = self
@@ -749,6 +758,23 @@ mod tests {
         // Unblocking with yet another case finds it.
         assert!(s.remove_block(r"C:\APPS\game.exe").unwrap());
         assert!(s.blocks().unwrap().is_empty());
+    }
+
+    #[test]
+    fn clear_removes_all_blocks_and_limits() {
+        let mut s = mem();
+        s.add_block(r"C:\a.exe", T0, None).unwrap();
+        s.add_block(r"C:\b.exe", T0, Some(T0 + 60)).unwrap();
+        s.set_limit(&SpeedLimit {
+            path: r"C:\a.exe".into(),
+            up_bps: 1_000_000,
+            created: T0,
+        })
+        .unwrap();
+        assert_eq!(s.clear_blocks_and_limits().unwrap(), (2, 1));
+        assert!(s.blocks().unwrap().is_empty());
+        assert!(s.limits().unwrap().is_empty());
+        assert_eq!(s.clear_blocks_and_limits().unwrap(), (0, 0));
     }
 
     #[test]

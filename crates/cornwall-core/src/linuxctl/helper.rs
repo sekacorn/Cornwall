@@ -23,7 +23,7 @@ use super::{
     cgroup_ancestors, cgroup_name, exe_path, is_own_qdisc, may_replace_qdisc, nft_script,
     parse_apply_header, parse_default_ifaces, parse_ppid, parse_proc_cgroup, parse_root_qdisc,
     parse_rule_line, parse_socket_inodes, reply_error, reply_ok, tc_delete, tc_setup, tc_show_root,
-    valid_iface, Rule, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, TCP_STATES_TO_CLOSE,
+    valid_iface, Rule, CGROUP_DIR, IPPROTO_TCP, IPPROTO_UDP, NFT_TABLE, TCP_STATES_TO_CLOSE,
     UDP_STATES_TO_CLOSE,
 };
 
@@ -321,7 +321,8 @@ impl Helper {
         Ok(())
     }
 
-    fn unshape(&mut self, iface: &str) {
+    /// Takes Cornwall's qdisc off `iface`. Returns true if one was there.
+    fn unshape(&mut self, iface: &str) -> bool {
         let ours = run(&self.tc, &tc_show_root(iface))
             .ok()
             .and_then(|t| parse_root_qdisc(&t))
@@ -330,6 +331,7 @@ impl Helper {
             let _ = run(&self.tc, &tc_delete(iface));
         }
         self.shaped.remove(iface);
+        ours
     }
 
     /// Removes the cgroups that no rule uses. Their processes go back
@@ -350,7 +352,9 @@ impl Helper {
 
     /// Moves every process out of the cgroup `dir` and removes it. A new
     /// child can appear in the cgroup meanwhile, so it tries a few times.
-    fn release(&mut self, dir: &Path, fallback: &str) {
+    /// Returns how many processes it moved.
+    fn release(&mut self, dir: &Path, fallback: &str) -> usize {
+        let mut moved = 0;
         for _ in 0..5 {
             let procs = std::fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
             for pid in procs.lines().filter_map(|l| l.trim().parse::<u32>().ok()) {
@@ -359,12 +363,14 @@ impl Helper {
                     .remove(&pid)
                     .unwrap_or_else(|| fallback.to_string());
                 move_back(pid, &back);
+                moved += 1;
             }
             if std::fs::remove_dir(dir).is_ok() {
-                return;
+                break;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+        moved
     }
 
     /// Runs once a second between commands.
@@ -460,20 +466,70 @@ impl Helper {
 
     /// Removes what an earlier helper left after a crash. The original
     /// cgroups of its processes are not known, so they go to the root.
-    fn clear_leftovers(&mut self) {
+    /// Returns what it removed, in words.
+    fn clear_leftovers(&mut self) -> Vec<String> {
+        let mut removed = Vec::new();
+        let table = [
+            "list".into(),
+            "table".into(),
+            "inet".into(),
+            NFT_TABLE.into(),
+        ];
+        if run(&self.nft, &table).is_ok() {
+            removed.push(format!("nftables table inet {NFT_TABLE}"));
+        }
         let _ = run_input(&self.nft, &["-f".into(), "-".into()], &nft_script(&[]));
         if let Ok(ifaces) = std::fs::read_dir("/sys/class/net") {
             for e in ifaces.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if valid_iface(&name) {
                     self.shaped.insert(name.clone());
-                    self.unshape(&name);
+                    if self.unshape(&name) {
+                        removed.push(format!("tc qdisc c0de: on {name}"));
+                    }
                 }
             }
         }
-        self.release_unused();
-        let _ = std::fs::remove_dir(&self.dir);
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !e.path().is_dir() {
+                    continue;
+                }
+                let fallback = self.group_origin.remove(&name);
+                let moved = self.release(&e.path(), fallback.as_deref().unwrap_or("/"));
+                removed.push(format!(
+                    "cgroup {CGROUP_DIR}/{name} ({moved} processes moved back)"
+                ));
+            }
+        }
+        if std::fs::remove_dir(&self.dir).is_ok() {
+            removed.push(format!("cgroup {CGROUP_DIR}"));
+        }
+        removed
     }
+}
+
+/// `Cornwall --cleanup-system`, as root: removes every Cornwall rule that
+/// a helper left and prints one line per removed item. Run it while no
+/// helper runs. Returns the exit code.
+pub fn cleanup_system() -> i32 {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("The Cornwall clean-up must run as root.");
+        return 2;
+    }
+    let mut h = match Helper::new() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    for line in h.clear_leftovers() {
+        println!("{line}");
+    }
+    0
 }
 
 /// Moves `pid` to the cgroup `path`. systemd removes a scope when it is

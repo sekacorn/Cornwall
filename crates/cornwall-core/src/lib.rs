@@ -6,6 +6,7 @@
 
 pub mod alerts;
 pub mod backend;
+pub mod cleanup;
 pub mod datadir;
 pub mod devices;
 pub mod engine;

@@ -162,6 +162,7 @@ export const api = {
   limitApp: (path: string, upBps: number) => call<SpeedLimit>("limit_app", { path, upBps }),
   unlimitApp: (path: string) => call<void>("unlimit_app", { path }),
   listLimits: () => call<LimitList>("list_limits"),
+  removeAllRules: () => call<string[]>("remove_all_rules"),
   relaunchAsAdmin: () => call<void>("relaunch_as_admin"),
   ownExe: () => call<string | null>("own_exe"),
   lookupSettings: () => call<LookupSettings>("lookup_settings"),
