@@ -695,6 +695,16 @@ mod tests {
         }])
         .expect("the limit is accepted");
         std::thread::sleep(Duration::from_secs(2));
+        let cg = Path::new(CGROUP_ROOT)
+            .join(CGROUP_DIR)
+            .join(cgroup_name(&path));
+        let members = std::fs::read_to_string(cg.join("cgroup.procs")).unwrap_or_default();
+        assert!(
+            members
+                .lines()
+                .any(|l| l.trim() == running.id().to_string()),
+            "the limited curl is in the cgroup: {members:?}"
+        );
         assert!(
             running.try_wait().expect("curl state").is_none(),
             "a limit must not stop the download"
@@ -709,16 +719,6 @@ mod tests {
         .expect("the block is accepted");
         let table = nft_table(&h).expect("the table exists");
         assert!(table.contains("socket cgroupv2"), "{table}");
-        let cg = Path::new(CGROUP_ROOT)
-            .join(CGROUP_DIR)
-            .join(cgroup_name(&path));
-        let members = std::fs::read_to_string(cg.join("cgroup.procs")).unwrap_or_default();
-        assert!(
-            members
-                .lines()
-                .any(|l| l.trim() == running.id().to_string()),
-            "the running curl is in the cgroup: {members:?}"
-        );
 
         // The open download stops, because its connection was closed.
         let ended = Instant::now();
