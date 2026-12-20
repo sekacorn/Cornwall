@@ -503,6 +503,12 @@ If a secret is not set, the workflow skips that step and shows a note.
 | `WINGET_TOKEN` | Classic personal access token | Scope **public_repo** |
 
 The winget step also needs the fork `sekacorn/winget-pkgs`, and the package must already be in winget.
+If a Cornwall pull request is already open at `microsoft/winget-pkgs`, the winget step stops and shows its number.
+Close that pull request or wait until it is merged. Then submit the version again.
+
+To submit a version to winget by hand, start the `winget` workflow (**Actions**, **winget**, **Run workflow**).
+Type the version, for example `0.4.0`, or keep `latest` for the latest release.
+You can also run `gh workflow run winget.yml -f version=0.4.0`.
 Give each token an expiry date. Make a new token before the old one expires.
 It then publishes them with `SHA256SUMS.txt` on the Releases page.
 The workflow stops if the tag and the version in `tauri.conf.json` are not the same.

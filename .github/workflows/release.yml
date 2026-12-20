@@ -276,42 +276,16 @@ jobs:
           auth=$(printf 'x-access-token:%s' "${TAP_TOKEN}" | base64 -w0)
           git -c http.https://github.com/.extraheader="AUTHORIZATION: basic ${auth}" push origin HEAD:main
 
-  # Opens a pull request at microsoft/winget-pkgs for this version, from
-  # the fork sekacorn/winget-pkgs. Needs the secret WINGET_TOKEN: a classic
-  # token with the "public_repo" scope. It runs only when the secret is set
-  # and the package is already in winget (the first version was added by hand).
+  # Opens a pull request at microsoft/winget-pkgs for this version (see
+  # winget.yml, which you can also start by hand).
   winget:
     name: update winget
     needs: release
     if: startsWith(github.ref, 'refs/tags/') && !(github.event_name == 'workflow_dispatch' && inputs.dry_run)
-    runs-on: windows-latest
     permissions:
       contents: read
-    steps:
-      - name: Check that winget can be updated
-        id: check
-        shell: bash
-        env:
-          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ -z "${WINGET_TOKEN}" ]; then
-            echo "::notice::WINGET_TOKEN is not set, so no winget pull request is made."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          elif ! gh api repos/microsoft/winget-pkgs/contents/manifests/s/Sekacorn/Cornwall > /dev/null 2>&1; then
-            echo "::notice::Sekacorn.Cornwall is not in winget yet, so no update pull request is made."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # Pinned to the commit of tag v2, so a moved tag cannot run new code
-      # with the token.
-      - name: Open the winget pull request
-        if: steps.check.outputs.ready == 'true'
-        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
-        with:
-          identifier: Sekacorn.Cornwall
-          installers-regex: '^Cornwall-windows-x64\.exe$'
-          release-notes-url: https://github.com/sekacorn/Cornwall/releases/tag/${{ github.ref_name }}
-          token: ${{ secrets.WINGET_TOKEN }}
+    uses: ./.github/workflows/winget.yml
+    with:
+      version: ${{ github.ref_name }}
+    secrets:
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

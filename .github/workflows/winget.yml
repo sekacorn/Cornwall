@@ -1,0 +1,99 @@
+name: winget
+
+# Opens a pull request at microsoft/winget-pkgs for one Cornwall release,
+# from the fork sekacorn/winget-pkgs. The Release workflow calls it for a
+# new tag. You can also start it by hand (Actions, winget, Run workflow)
+# with a version, for example 0.4.0. The default is the latest release.
+#
+# Needs the secret WINGET_TOKEN: a classic token with the "public_repo"
+# scope. It stops without a pull request when:
+# - the secret is not set,
+# - a Cornwall pull request is open at winget-pkgs. The run fails and shows
+#   its number. Close it or wait for it first, so that winget does not get
+#   two pull requests for Cornwall,
+# - Sekacorn.Cornwall is not in winget yet (the first version is added by hand),
+# - this version is already in winget.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: "Release tag or version, for example v0.4.0"
+        type: string
+        required: true
+    secrets:
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to submit, for example 0.4.0, or latest"
+        type: string
+        default: latest
+
+permissions:
+  contents: read
+
+jobs:
+  winget:
+    name: update winget
+    runs-on: windows-latest
+    steps:
+      - name: Check that winget can be updated
+        id: check
+        shell: bash
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VERSION}" ] || [ "${VERSION}" = "latest" ]; then
+            tag=$(gh release view -R "${REPO}" --json tagName --jq .tagName)
+          else
+            tag="v${VERSION#v}"
+          fi
+          if ! [[ "${tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'${VERSION}' is not a version such as 0.4.0."
+            exit 1
+          fi
+          if ! gh release view "${tag}" -R "${REPO}" --json assets --jq '.assets[].name' \
+              | grep -qx 'Cornwall-windows-x64.exe'; then
+            echo "::error::The release ${tag} does not exist or has no Cornwall-windows-x64.exe."
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "ready=false" >> "$GITHUB_OUTPUT"
+          if [ -z "${WINGET_TOKEN}" ]; then
+            echo "::notice::WINGET_TOKEN is not set, so no winget pull request is made."
+            exit 0
+          fi
+          open=$(gh pr list -R microsoft/winget-pkgs --state open --limit 20 \
+            --search "Sekacorn.Cornwall in:title" --json number,title \
+            --jq '.[] | select(.title | contains("Sekacorn.Cornwall")) | "#\(.number) \(.title)"')
+          if [ -n "${open}" ]; then
+            echo "::error::A Cornwall pull request is open at microsoft/winget-pkgs: ${open//$'\n'/; }. Close it or wait for it, then run this workflow again."
+            exit 1
+          fi
+          if ! gh api repos/microsoft/winget-pkgs/contents/manifests/s/Sekacorn/Cornwall > /dev/null 2>&1; then
+            echo "::notice::Sekacorn.Cornwall is not in winget yet, so no update pull request is made."
+            exit 0
+          fi
+          if gh api "repos/microsoft/winget-pkgs/contents/manifests/s/Sekacorn/Cornwall/${tag#v}" > /dev/null 2>&1; then
+            echo "::notice::Cornwall ${tag#v} is already in winget."
+            exit 0
+          fi
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      # Pinned to the commit of tag v2, so a moved tag cannot run new code
+      # with the token.
+      - name: Open the winget pull request
+        if: steps.check.outputs.ready == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54
+        with:
+          identifier: Sekacorn.Cornwall
+          release-tag: ${{ steps.check.outputs.tag }}
+          installers-regex: '^Cornwall-windows-x64\.exe$'
+          release-notes-url: https://github.com/${{ github.repository }}/releases/tag/${{ steps.check.outputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}
