@@ -229,9 +229,7 @@ function NamesAndPlaces() {
             ) : (
               <span className="muted">No GeoIP database.</span>
             )}
-            {geo?.loaded && geo.database_type?.toUpperCase().startsWith("DBIP") && (
-              <span className="muted">IP Geolocation by DB-IP (db-ip.com), license CC BY 4.0.</span>
-            )}
+            {geo?.loaded && geo.attribution && <span className="muted">{geo.attribution}</span>}
             {geo?.error && <span className="error">{geo.error}</span>}
             <span className="settings-actions">
               <button disabled={busy} onClick={() => void run(() => api.chooseGeoip())}>

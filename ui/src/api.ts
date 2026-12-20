@@ -66,6 +66,7 @@ export interface LookupSettings {
 export interface GeoIpStatus {
   loaded: boolean;
   database_type: string | null;
+  attribution: string | null;
   /** Unix seconds. */
   built: number | null;
   error: string | null;
