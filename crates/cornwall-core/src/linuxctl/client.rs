@@ -178,6 +178,13 @@ impl Client {
             None => Err(std::io::ErrorKind::BrokenPipe.into()),
         };
         if sent.is_err() {
+            // The helper can end at once with an error line (for example,
+            // nft is missing). Show that line, not only the exit code.
+            if let Ok(line) = self.lines.recv_timeout(Duration::from_secs(2)) {
+                if let Some(Err(e)) = parse_reply(&line) {
+                    return Err(ApplyError::Stopped(e));
+                }
+            }
             return Err(ApplyError::Stopped(self.stop_reason()));
         }
         let wait = if self.answered { WAIT } else { FIRST_WAIT };

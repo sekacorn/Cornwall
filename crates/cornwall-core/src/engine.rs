@@ -1410,10 +1410,14 @@ impl Engine {
             let _ = tx.send(());
             let _ = thread.join();
         }
-        // Closing the pipe makes the helper remove its rules and end.
+        // Closing the pipe makes the helper remove its rules and end. While
+        // a password dialog is open, the lock is busy; the pipe then closes
+        // when the process ends, which has the same effect.
         #[cfg(target_os = "linux")]
         {
-            *lock(&self.shared.control) = None;
+            if let Ok(mut ctl) = self.shared.control.try_lock() {
+                *ctl = None;
+            }
         }
     }
 }

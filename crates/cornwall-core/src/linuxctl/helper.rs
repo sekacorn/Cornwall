@@ -348,7 +348,7 @@ impl Helper {
     fn tick(&mut self) {
         self.ticks += 1;
         self.sweep();
-        if self.ticks % IFACE_CHECK_EVERY == 0 {
+        if self.ticks.is_multiple_of(IFACE_CHECK_EVERY) {
             self.origin
                 .retain(|pid, _| Path::new(&format!("/proc/{pid}")).exists());
             let ifaces = self.default_ifaces();
